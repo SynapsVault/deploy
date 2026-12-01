@@ -25,7 +25,7 @@
     "check:deploy-timeouts": "node scripts/check-deploy-timeouts.mjs"
   },
   "devDependencies": {
-    "eslint": "10.15.0",
+    "eslint": "10.16.0",
     "markdown-link-check": "3.15.0",
     "prettier": "^3.10.1"
   },
