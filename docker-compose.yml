@@ -172,7 +172,7 @@ services:
       - app_network
 
   alertmanager:
-    image: prom/alertmanager:v0.35.0
+    image: prom/alertmanager:v0.35.1
     container_name: app_alertmanager
     restart: unless-stopped
     profiles:
@@ -201,7 +201,7 @@ services:
       - app_network
 
   grafana:
-    image: grafana/grafana:13.3.1
+    image: grafana/grafana:13.3.2
     container_name: app_grafana
     restart: unless-stopped
     profiles:
