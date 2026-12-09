@@ -25,12 +25,12 @@
     "check:deploy-timeouts": "node scripts/check-deploy-timeouts.mjs"
   },
   "devDependencies": {
-    "eslint": "10.15.0",
+    "eslint": "10.16.0",
     "markdown-link-check": "3.15.0",
-    "prettier": "^3.10.1"
+    "prettier": "^3.10.2"
   },
   "dependencies": {
-    "@stellar/stellar-sdk": "^17.4.0"
+    "@stellar/stellar-sdk": "^17.5.0"
   },
   "engines": {
     "node": ">=22.12.0"
