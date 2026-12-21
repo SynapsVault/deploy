@@ -44,6 +44,10 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
+# Remove any stale dist output copied from the build context so the entrypoint
+# check below can only pass when this build actually emits dist/index.js.
+RUN rm -rf dist
+
 # npm links the local registry package, so build its entrypoint before the API.
 RUN npm run build && test -f dist/index.js
 
