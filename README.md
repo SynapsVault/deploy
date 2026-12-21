@@ -421,3 +421,6 @@ For SCF questions: Stellar Dev Discord → #scf-general
 
 <!-- handsoff-issue-325 -->
 - #325: Bound the negative frontend startup tests
+
+<!-- handsoff-issue-326 -->
+- #326: Exercise the actual frontend configuration generator in escaping tests
