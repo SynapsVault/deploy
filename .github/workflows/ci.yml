@@ -324,14 +324,67 @@ jobs:
         run: |
           curl -sSfL "https://github.com/stackrox/kube-linter/releases/download/v${KUBE_LINTER_VERSION}/kube-linter-linux.tar.gz" \
             | tar -xz -C /usr/local/bin kube-linter
-      - name: Render kustomization
-        run: kubectl kustomize k8s/ > rendered.yaml
-      - name: Validate rendered manifests
-        run: kubeconform -strict -summary -ignore-missing-schemas rendered.yaml
-      - name: Lint rendered manifests (policy checks)
-        run: kube-linter lint rendered.yaml
+      - name: Render and validate all kustomization roots
+        run: |
+          set -euo pipefail
+          # Render the base and both overlays so overlay patches and
+          # ResourceQuota objects are covered by schema and policy checks.
+          for env in base staging production; do
+            case "${env}" in
+              base) root="k8s/" ;;
+              *) root="k8s/overlays/${env}/" ;;
+            esac
+            rendered="rendered-${env}.yaml"
+            echo "::group::Render ${env} (${root})"
+            kubectl kustomize "${root}" > "${rendered}"
+            echo "::endgroup::"
+            echo "::group::Schema check ${env}"
+            kubeconform -strict -summary -ignore-missing-schemas "${rendered}"
+            echo "::endgroup::"
+            echo "::group::Policy check ${env}"
+            kube-linter lint "${rendered}"
+            echo "::endgroup::"
+          done
       - name: Validate secret template
         run: kubeconform -strict -summary k8s/secrets.yaml
+      - name: Verify invalid overlay patch identifies its environment
+        run: |
+          set -euo pipefail
+          work_dir="$(mktemp -d)"
+          trap 'rm -rf "${work_dir}"' EXIT
+          # Copy the k8s tree so the fixture patch never touches the checkout.
+          cp -R k8s "${work_dir}/k8s"
+          # Introduce a patch that references a container that does not exist
+          # in the staging overlay, which kustomize must reject.
+          cat > "${work_dir}/k8s/overlays/staging/invalid-patch.yaml" <<'YAML'
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: does-not-exist
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: does-not-exist
+                    image: example.invalid/does-not-exist:latest
+          YAML
+          cat >> "${work_dir}/k8s/overlays/staging/kustomization.yaml" <<'YAML'
+          patches:
+            - path: invalid-patch.yaml
+          YAML
+          set +e
+          output="$(kubectl kustomize "${work_dir}/k8s/overlays/staging/" 2>&1)"
+          status=$?
+          set -e
+          echo "${output}"
+          if [ "${status}" -eq 0 ]; then
+            echo "::error::Invalid overlay patch was accepted"
+            exit 1
+          fi
+          if ! echo "${output}" | grep -qi 'staging'; then
+            echo "::error::Failure output did not identify the affected environment (staging)"
+            exit 1
+          fi
 
   monitoring:
     name: Validate monitoring config
@@ -475,6 +528,20 @@ jobs:
           writeFileSync('.env', Object.entries(env).map(([k,v]) => k+'='+v+'\n').join(''), {mode: 0o600});
           appendFileSync(process.env.GITHUB_ENV, 'ADMIN_API_KEY='+env.ADMIN_API_KEY+'\nBACKEND_URL='+env.BASE_URL+'\n');
           JS
+      - name: Verify disposable admin key is shared with the stack
+        # The key is generated per run, masked above, written to .env for the
+        # backend container and exported via GITHUB_ENV for the smoke client.
+        # Only presence is asserted here; the value is never printed.
+        run: |
+          if [ -z "${ADMIN_API_KEY:-}" ]; then
+            echo "::error::ADMIN_API_KEY was not exported for the smoke client"
+            exit 1
+          fi
+          if ! grep -q '^ADMIN_API_KEY=' .env; then
+            echo "::error::ADMIN_API_KEY missing from generated .env"
+            exit 1
+          fi
+          echo "Disposable admin key provisioned for backend and smoke client"
       - name: Check env (compose)
         run: node scripts/check-env.js --target compose --env-file .env
       - name: Set up verified PostgreSQL TLS for the isolated stack
@@ -548,7 +615,12 @@ jobs:
         # fetched and its network/API base are verified against this deployment.
         env:
           SMOKE_FRONTEND_URL: ${{ vars.SMOKE_FRONTEND_URL }}
+          ADMIN_API_KEY: ${{ env.ADMIN_API_KEY }}
         run: |
+          if [ -z "${ADMIN_API_KEY:-}" ]; then
+            echo "::error::ADMIN_API_KEY is not set for the smoke client"
+            exit 1
+          fi
           args=(--report smoke-report.json)
           if [ -n "${SMOKE_FRONTEND_URL:-}" ]; then
             args+=(--frontend-url "${SMOKE_FRONTEND_URL}")
@@ -563,7 +635,13 @@ jobs:
           if-no-files-found: ignore
       - name: Dump logs on failure
         if: failure()
-        run: docker compose logs --no-color
+        run: |
+          # Redact the disposable admin key before publishing logs.
+          if [ -n "${ADMIN_API_KEY:-}" ]; then
+            docker compose logs --no-color | sed "s/${ADMIN_API_KEY}/[REDACTED]/g"
+          else
+            docker compose logs --no-color
+          fi
       - name: Tear down
         if: always()
         run: docker compose down -v
