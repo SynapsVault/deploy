@@ -85,11 +85,14 @@ tests:
         alertname: BackupStale
         exp_alerts: []
 
-  # Absent backup telemetry: no soroban_backup_* series at all, so the
-  # metrics pipeline is disconnected and BackupMetricsMissing must fire.
+  # Absent backup telemetry in an enabled deployment: no soroban_backup_* series
+  # at all, so the metrics pipeline is disconnected and BackupMetricsMissing
+  # must fire.
   - interval: 1m
     input_series:
       - series: 'up{job="backend",instance="backend:8080"}'
+        values: '1x30'
+      - series: 'backup_telemetry_expected{deployment="enabled"}'
         values: '1x30'
     alert_rule_test:
       - eval_time: 30m
@@ -102,6 +105,20 @@ tests:
               summary: "Backup metrics are not being exported"
               description: "Prometheus has not received soroban_backup_success / soroban_backup_last_success_timestamp_seconds for more than 15 minutes. This indicates the backup metrics pipeline is disconnected (exporter or scrape target missing), not that a backup run failed. BackupJobFailed and BackupStale cannot fire while these metrics are absent."
               runbook_url: "https://docs.example.com/runbooks/missing-metrics"
+
+  # Local Compose deployment: the backup scrape job is commented out and no
+  # backup telemetry is expected, so BackupMetricsMissing must stay quiet even
+  # though no soroban_backup_* series are present.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="backend",instance="backend:8080"}'
+        values: '1x30'
+      - series: 'backup_telemetry_expected{deployment="local"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: BackupMetricsMissing
+        exp_alerts: []
 
   # Backup process reporting failure: telemetry is present but the last
   # backup failed, so BackupJobFailed fires and BackupMetricsMissing must not.
@@ -125,6 +142,150 @@ tests:
               runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/backup-failed.md
       - eval_time: 30m
         alertname: BackupMetricsMissing
+        exp_alerts: []
+
+  # BackupMetricsStale: the textfile exporter is scraped every minute, so the
+  # scrape timestamp of soroban_backup_success is always fresh. Staleness must
+  # instead be measured from soroban_backup_last_run_timestamp_seconds, which
+  # backup.sh writes with the actual run time. A 27-hour-old run must alert
+  # and retain the reporting instance label.
+  - interval: 1m
+    input_series:
+      - series: 'soroban_backup_success{instance="backup:9100"}'
+        values: '1x30'
+      - series: 'soroban_backup_last_run_timestamp_seconds{instance="backup:9100"}'
+        values: '-97200x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: BackupMetricsStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: backend
+              instance: backup:9100
+            exp_annotations:
+              summary: "Backup metrics are stale for backup:9100"
+              description: "The last backup run reported by backup:9100 (soroban_backup_last_run_timestamp_seconds) is more than 26 hours old. The exporter is being scraped but the backup job has not run."
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/backup-stale.md
+
+  # BackupMetricsStale negative case: a recent failed run has a fresh
+  # last-run timestamp, so the staleness alert must not fire even though
+  # soroban_backup_success is 0 (BackupJobFailed covers that).
+  - interval: 1m
+    input_series:
+      - series: 'soroban_backup_success{instance="backup:9100"}'
+        values: '0x30'
+      - series: 'soroban_backup_last_run_timestamp_seconds{instance="backup:9100"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: BackupMetricsStale
+        exp_alerts: []
+
+  # BackupRetentionFailed: the upload succeeded but cleanup failed, so the
+  # retention warning must fire independently of the upload result.
+  - interval: 1m
+    input_series:
+      - series: 'soroban_backup_upload_success{instance="backup:9100"}'
+        values: '1x30'
+      - series: 'soroban_backup_retention_success{instance="backup:9100"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: BackupRetentionFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: backend
+              instance: backup:9100
+            exp_annotations:
+              summary: "Backup retention cleanup failed for backup:9100"
+              description: "The most recent backup retention cleanup for backup:9100 did not succeed (soroban_backup_retention_success == 0, written by scripts/backup.sh) for more than 5 minutes. Uploads may still succeed while old backups accumulate."
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/backup-failed.md
+
+  # BackupRetentionFailed negative case: retention cleanup was skipped (or
+  # succeeded), reported as soroban_backup_retention_success == 1, so the
+  # warning must stay quiet.
+  - interval: 1m
+    input_series:
+      - series: 'soroban_backup_upload_success{instance="backup:9100"}'
+        values: '1x30'
+      - series: 'soroban_backup_retention_success{instance="backup:9100"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: BackupRetentionFailed
+        exp_alerts: []
+
+  # PostgreSQL size thresholds: the exporter is scraped with job="database".
+  # Below 10 GiB: no alert.
+  - interval: 1m
+    input_series:
+      - series: 'pg_database_size_bytes{job="database",instance="postgres:9187",datname="soroban"}'
+        values: '5368709120x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PostgresDatabaseSizeHigh
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: PostgresDatabaseSizeCritical
+        exp_alerts: []
+
+  # Between 10 and 50 GiB: warning only.
+  - interval: 1m
+    input_series:
+      - series: 'pg_database_size_bytes{job="database",instance="postgres:9187",datname="soroban"}'
+        values: '21474836480x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PostgresDatabaseSizeHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: backend
+              job: database
+              instance: postgres:9187
+              datname: soroban
+            exp_annotations:
+              summary: "PostgreSQL database soroban size is above 10 GiB"
+              description: "Database soroban on postgres:9187 is 20.0 GiB, exceeding the 10 GiB warning threshold."
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/postgres-database-size.md
+      - eval_time: 10m
+        alertname: PostgresDatabaseSizeCritical
+        exp_alerts: []
+
+  # Above 50 GiB: critical.
+  - interval: 1m
+    input_series:
+      - series: 'pg_database_size_bytes{job="database",instance="postgres:9187",datname="soroban"}'
+        values: '64424509440x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PostgresDatabaseSizeCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: backend
+              job: database
+              instance: postgres:9187
+              datname: soroban
+            exp_annotations:
+              summary: "PostgreSQL database soroban size is above 50 GiB"
+              description: "Database soroban on postgres:9187 is 60.0 GiB, exceeding the 50 GiB critical threshold."
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/postgres-database-size.md
+
+  # Negative case: the old job="postgres" selector must no longer match, so a
+  # large database scraped under that job label produces no alert.
+  - interval: 1m
+    input_series:
+      - series: 'pg_database_size_bytes{job="postgres",instance="postgres:9187",datname="soroban"}'
+        values: '64424509440x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PostgresDatabaseSizeHigh
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: PostgresDatabaseSizeCritical
         exp_alerts: []
 
   - interval: 1m
@@ -239,8 +400,16 @@ tests:
         values: '0+999x10'
       - series: 'soroban_backup_last_success_timestamp_seconds'
         values: '0+1x10'
+      - series: 'soroban_backup_last_run_timestamp_seconds'
+        values: '0+1x10'
       - series: 'soroban_backup_success'
         values: '1x10'
+      - series: 'soroban_backup_upload_success'
+        values: '1x10'
+      - series: 'soroban_backup_retention_success'
+        values: '1x10'
+      - series: 'pg_database_size_bytes{job="database",instance="postgres:9187",datname="soroban"}'
+        values: '1073741824x10'
       - series: 'synthetic_drill_active{drill="true"}'
         values: '0x10'
     alert_rule_test:
@@ -257,7 +426,19 @@ tests:
         alertname: BackupMetricsMissing
         exp_alerts: []
       - eval_time: 10m
+        alertname: BackupMetricsStale
+        exp_alerts: []
+      - eval_time: 10m
         alertname: BackupJobFailed
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: BackupRetentionFailed
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: PostgresDatabaseSizeHigh
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: PostgresDatabaseSizeCritical
         exp_alerts: []
       - eval_time: 10m
         alertname: SyntheticDrillAlert
