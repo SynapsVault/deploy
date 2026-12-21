@@ -84,7 +84,7 @@ RUN printf '%s\n' \
     '    location /assets/ { try_files $uri =404; add_header Cache-Control "public, max-age=31536000, immutable" always; }' \
     '    # Stable public filenames (e.g. /favicon.ico, /logo.svg) are not fingerprinted,' \
     '    # so they must revalidate instead of being cached immutably for a year.' \
-    '    location ~* \.(?:js|css|map|png|jpg|jpeg|gif|svg|webp|ico|woff2?|ttf|eot)$ { try_files $uri =404; add_header Cache-Control "no-cache, must-revalidate" always; }' \
+    '    location ~* \.(?:js|css|map|png|jpg|jpeg|gif|svg|webp|ico|woff2?|ttf|eot|wasm|webmanifest)$ { try_files $uri =404; add_header Cache-Control "no-cache, must-revalidate" always; }' \
     '    # The SPA entry document must always revalidate so new releases are picked up.' \
     '    location = /index.html { add_header Cache-Control "no-cache, must-revalidate" always; }' \
     '    location / { try_files $uri $uri/ /index.html; add_header Cache-Control "no-cache, must-revalidate" always; }' \
