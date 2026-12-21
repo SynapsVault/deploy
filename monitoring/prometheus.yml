@@ -14,10 +14,11 @@ alerting:
         - targets:
             - 'alertmanager:9093'
 
-# Mounted at this path by docker-compose.yml.
+# Mounted at this path by docker-compose.yml. This is the single authoritative
+# rule source: SyntheticDrillAlert is defined in alert-rules.yml and is loaded
+# exactly once (there is no separate drill-rules.yml include).
 rule_files:
   - '/etc/prometheus/alert-rules.yml'
-  # SyntheticDrillAlert is defined in alert-rules.yml.
 
 # Job names matter: monitoring/alert-rules.yml selects on job="backend" and
 # job="database".
@@ -65,15 +66,22 @@ scrape_configs:
           service: 'synapsvault-database'
           tier: 'data'
 
-  # Blackbox probes for the public frontend URL: HTTP availability and TLS
+  # Blackbox probes for the monitored frontend URL: HTTP availability and TLS
   # certificate expiry. alert-rules.yml selects on job="blackbox_http" and
   # job="blackbox_tls".
+  #
+  # Both jobs share the MONITORING_TARGET_URL setting (Prometheus expands
+  # ${VAR} in this file). Set it to the public HTTPS host to probe, e.g.
+  #   MONITORING_TARGET_URL=https://app.example.org
+  # The default points at the in-stack frontend so the placeholder host is
+  # never probed. Both jobs forward to the blackbox-exporter service defined
+  # in docker-compose.yml (monitoring profile) using the http_2xx module.
   - job_name: 'blackbox_http'
     metrics_path: '/probe'
     params:
       module: ['http_2xx']
     static_configs:
-      - targets: ['https://synapsvault.example.com']
+      - targets: ['${MONITORING_TARGET_URL:-http://frontend:8080}']
         labels:
           service: 'synapsvault-frontend'
           tier: 'application'
@@ -90,7 +98,7 @@ scrape_configs:
     params:
       module: ['http_2xx']
     static_configs:
-      - targets: ['https://synapsvault.example.com']
+      - targets: ['${MONITORING_TARGET_URL:-http://frontend:8080}']
         labels:
           service: 'synapsvault-frontend'
           tier: 'application'
@@ -102,14 +110,17 @@ scrape_configs:
       - target_label: __address__
         replacement: 'blackbox-exporter:9115'
 
-  # kube-state-metrics powers the pod restart / CrashLoopBackOff alerts.
-  - job_name: 'kube-state-metrics'
-    scrape_interval: 30s
-    static_configs:
-      - targets: ['kube-state-metrics:8080']
-        labels:
-          service: 'kube-state-metrics'
-          tier: 'infrastructure'
+  # kube-state-metrics powers the pod restart / CrashLoopBackOff alerts. It is
+  # Kubernetes-only and therefore NOT scraped by the standalone Compose stack.
+  # Cluster deployments enable it by loading monitoring/prometheus-cluster.yml
+  # (or by uncommenting the block below and setting KUBE_STATE_METRICS_TARGET):
+  # - job_name: 'kube-state-metrics'
+  #   scrape_interval: 30s
+  #   static_configs:
+  #     - targets: ['${KUBE_STATE_METRICS_TARGET:-kube-state-metrics:8080}']
+  #       labels:
+  #         service: 'kube-state-metrics'
+  #         tier: 'infrastructure'
 
   # Synthetic alert-delivery drill source. The drill procedure toggles the
   # `synthetic_drill_active` metric (value 1) here to exercise the full
