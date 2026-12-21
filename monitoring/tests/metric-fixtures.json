@@ -46,5 +46,9 @@
   {
     "series": "http_request_duration_seconds_bucket{le=\"+Inf\"}",
     "values": "0+60x10"
+  },
+  {
+    "series": "synthetic_drill_active{drill=\"true\"}",
+    "values": "0+60x10"
   }
 ]

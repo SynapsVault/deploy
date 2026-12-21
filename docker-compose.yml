@@ -139,24 +139,36 @@ services:
       # local runs are not mistaken for production; set PROMETHEUS_ENVIRONMENT
       # (e.g. to `production`) when deploying this stack elsewhere.
       PROMETHEUS_ENVIRONMENT: ${PROMETHEUS_ENVIRONMENT:-local}
+      # Synthetic drill switch (issue #340). Off by default; set
+      # PROMETHEUS_DRILL_ENABLED=true to activate the drill scrape target.
+      PROMETHEUS_DRILL_ENABLED: ${PROMETHEUS_DRILL_ENABLED:-false}
     profiles:
       - monitoring
     volumes:
-      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      # Templates are rendered into a writable tmpfs at container start so
+      # environment values (labels, drill switch) reach the runtime config.
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml.tmpl:ro
       - ./monitoring/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro
       # Disk budget: prometheus_data is capped at ~5 GiB. Retention below is
       # sized so the TSDB stays under that budget at the default scrape
       # intervals; raise both together if you need a longer history.
       - prometheus_data:/prometheus
-    command:
-      - "--config.file=/etc/prometheus/prometheus.yml"
-      - "--storage.tsdb.path=/prometheus"
-      # Retention policy: keep at most 15 days of samples and never let the
-      # TSDB grow past 4 GiB (whichever limit is hit first). Override via
-      # PROMETHEUS_RETENTION_TIME / PROMETHEUS_RETENTION_SIZE.
-      - "--storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-15d}"
-      - "--storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-4GB}"
-      - "--web.enable-lifecycle"
+    entrypoint:
+      - "/bin/sh"
+      - "-c"
+      - |
+        set -eu
+        mkdir -p /etc/prometheus/runtime
+        sed \
+          -e "s|__PROMETHEUS_ENVIRONMENT__|$${PROMETHEUS_ENVIRONMENT:-local}|g" \
+          -e "s|__PROMETHEUS_DRILL_ENABLED__|$${PROMETHEUS_DRILL_ENABLED:-false}|g" \
+          /etc/prometheus/prometheus.yml.tmpl > /etc/prometheus/runtime/prometheus.yml
+        exec /bin/prometheus \
+          --config.file=/etc/prometheus/runtime/prometheus.yml \
+          --storage.tsdb.path=/prometheus \
+          --storage.tsdb.retention.time=$${PROMETHEUS_RETENTION_TIME:-15d} \
+          --storage.tsdb.retention.size=$${PROMETHEUS_RETENTION_SIZE:-4GB} \
+          --web.enable-lifecycle
     ports:
       - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
     depends_on:
@@ -177,17 +189,43 @@ services:
     restart: unless-stopped
     profiles:
       - monitoring
+    environment:
+      # Receiver settings are rendered into the runtime config at start.
+      # Defaults are dummy local values so the stack starts without a .env.
+      ALERTMANAGER_SMTP_SMARTHOST: ${ALERTMANAGER_SMTP_SMARTHOST:-localhost:25}
+      ALERTMANAGER_SMTP_FROM: ${ALERTMANAGER_SMTP_FROM:-alertmanager@localhost}
+      ALERTMANAGER_SMTP_AUTH_USERNAME: ${ALERTMANAGER_SMTP_AUTH_USERNAME:-dummy-user}
+      ALERTMANAGER_SMTP_AUTH_PASSWORD: ${ALERTMANAGER_SMTP_AUTH_PASSWORD:-dummy-password}
+      ALERTMANAGER_SMTP_REQUIRE_TLS: ${ALERTMANAGER_SMTP_REQUIRE_TLS:-false}
+      ALERTMANAGER_WEBHOOK_URL: ${ALERTMANAGER_WEBHOOK_URL:-http://localhost:5001/webhook}
+      ALERTMANAGER_SLACK_WEBHOOK_URL: ${ALERTMANAGER_SLACK_WEBHOOK_URL:-http://localhost:5001/slack}
     volumes:
-      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      # Template is rendered into a writable tmpfs at container start; the
+      # rendered file is never logged and credentials stay in the container.
+      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml.tmpl:ro
       # Disk budget: alertmanager_data is capped at ~1 GiB; the retention
       # window below keeps the notification log well within that.
       - alertmanager_data:/alertmanager
-    command:
-      - "--config.file=/etc/alertmanager/alertmanager.yml"
-      - "--storage.path=/alertmanager"
-      # Retention policy: drop notification-log entries older than 120h (5d).
-      # Override via ALERTMANAGER_DATA_RETENTION.
-      - "--data.retention=${ALERTMANAGER_DATA_RETENTION:-120h}"
+    entrypoint:
+      - "/bin/sh"
+      - "-c"
+      - |
+        set -eu
+        mkdir -p /etc/alertmanager/runtime
+        umask 077
+        sed \
+          -e "s|__ALERTMANAGER_SMTP_SMARTHOST__|$${ALERTMANAGER_SMTP_SMARTHOST:-localhost:25}|g" \
+          -e "s|__ALERTMANAGER_SMTP_FROM__|$${ALERTMANAGER_SMTP_FROM:-alertmanager@localhost}|g" \
+          -e "s|__ALERTMANAGER_SMTP_AUTH_USERNAME__|$${ALERTMANAGER_SMTP_AUTH_USERNAME:-dummy-user}|g" \
+          -e "s|__ALERTMANAGER_SMTP_AUTH_PASSWORD__|$${ALERTMANAGER_SMTP_AUTH_PASSWORD:-dummy-password}|g" \
+          -e "s|__ALERTMANAGER_SMTP_REQUIRE_TLS__|$${ALERTMANAGER_SMTP_REQUIRE_TLS:-false}|g" \
+          -e "s|__ALERTMANAGER_WEBHOOK_URL__|$${ALERTMANAGER_WEBHOOK_URL:-http://localhost:5001/webhook}|g" \
+          -e "s|__ALERTMANAGER_SLACK_WEBHOOK_URL__|$${ALERTMANAGER_SLACK_WEBHOOK_URL:-http://localhost:5001/slack}|g" \
+          /etc/alertmanager/alertmanager.yml.tmpl > /etc/alertmanager/runtime/alertmanager.yml
+        exec /bin/alertmanager \
+          --config.file=/etc/alertmanager/runtime/alertmanager.yml \
+          --storage.path=/alertmanager \
+          --data.retention=$${ALERTMANAGER_DATA_RETENTION:-120h}
     ports:
       - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
       - "${ALERTMANAGER_PORT:-9093}:9093"
