@@ -421,3 +421,6 @@ For SCF questions: Stellar Dev Discord → #scf-general
 
 <!-- handsoff-issue-310 -->
 - #310: Make the backup round-trip job restore its own output
+
+<!-- handsoff-issue-311 -->
+- #311: Check the expected exit status of the Compose env fixture
