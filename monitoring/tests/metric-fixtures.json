@@ -46,5 +46,45 @@
   {
     "series": "http_request_duration_seconds_bucket{le=\"+Inf\"}",
     "values": "0+60x10"
+  },
+  {
+    "series": "http_request_duration_seconds_bucket{le=\"0.5\"}",
+    "values": "0+60x10"
+  },
+  {
+    "series": "db_query_duration_seconds_bucket{le=\"0.5\"}",
+    "values": "0+60x10"
+  },
+  {
+    "series": "http_requests_total{status=\"200\",route=\"/health\",method=\"GET\"}",
+    "values": "0+60x10"
+  },
+  {
+    "series": "http_requests_total{status=\"500\",route=\"/api/v1/items\",method=\"POST\"}",
+    "values": "0+60x10"
+  },
+  {
+    "series": "http_requests_total{status=\"200\",route=\"/api/v1/items\",method=\"POST\"}",
+    "values": "0+60x10"
+  },
+  {
+    "series": "x402_payments_total{status=\"success\",network=\"base\"}",
+    "values": "0+60x10"
+  },
+  {
+    "series": "x402_payments_total{status=\"failure\",network=\"base\"}",
+    "values": "0+60x10"
+  },
+  {
+    "series": "db_pool_connections{state=\"active\",pool=\"primary\"}",
+    "values": "0+60x10"
+  },
+  {
+    "series": "db_pool_connections{state=\"idle\",pool=\"primary\"}",
+    "values": "0+60x10"
+  },
+  {
+    "series": "db_pool_connections{state=\"waiting\",pool=\"primary\"}",
+    "values": "0+60x10"
   }
 ]
