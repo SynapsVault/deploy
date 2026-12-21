@@ -127,6 +127,13 @@ scrape_configs:
   # Backup metrics (soroban_backup_*) are written by scripts/backup.sh to a
   # node_exporter textfile collector. Uncomment when backups run on a host with
   # node_exporter; the GitHub Actions backup job has no exporter to scrape.
+  #
+  # Backup telemetry expectation is explicit per deployment: the backup job is
+  # left commented out for local Compose (no exporter, so no backup alerts
+  # should fire), and enabling it below attaches
+  # backup_telemetry_expected="true" to every scraped series. Alert rules in
+  # alert-rules.yml select on that label, so missing-backup warnings only fire
+  # in deployments that actually expect backup telemetry.
   # - job_name: 'backup'
   #   scrape_interval: 60s
   #   static_configs:
@@ -134,3 +141,5 @@ scrape_configs:
   #       labels:
   #         service: 'backup'
   #         tier: 'infrastructure'
+  #         environment: '${PROMETHEUS_ENVIRONMENT:-local}'
+  #         backup_telemetry_expected: 'true'
