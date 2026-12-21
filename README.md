@@ -418,3 +418,6 @@ For SCF questions: Stellar Dev Discord → #scf-general
 
 <!-- handsoff-issue-324 -->
 - #324: Require the frontend health probe to return the expected body
+
+<!-- handsoff-issue-325 -->
+- #325: Bound the negative frontend startup tests
