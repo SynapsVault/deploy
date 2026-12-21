@@ -81,8 +81,9 @@ RUN printf '%s\n' \
     '    location = /healthz { access_log off; add_header Cache-Control "no-store"; default_type text/plain; return 200 "ok\n"; }' \
     '    location = /config.js { alias /tmp/config.js; add_header Cache-Control "no-store"; }' \
     '    # Hashed build assets are content-addressed and safe to cache immutably.' \
-    '    location /assets/ { try_files $uri =404; add_header Cache-Control "public, max-age=31536000, immutable" always; }' \
-    '    location ~* \.(?:js|css|map|png|jpg|jpeg|gif|svg|webp|ico|woff2?|ttf|eot)$ { try_files $uri =404; add_header Cache-Control "public, max-age=31536000, immutable" always; }' \
+    '    # Only successful responses get the long-lived header; 404s must not be cached.' \
+    '    location /assets/ { try_files $uri =404; add_header Cache-Control "public, max-age=31536000, immutable"; }' \
+    '    location ~* \.(?:js|css|map|png|jpg|jpeg|gif|svg|webp|ico|woff2?|ttf|eot)$ { try_files $uri =404; add_header Cache-Control "public, max-age=31536000, immutable"; }' \
     '    # The SPA entry document must always revalidate so new releases are picked up.' \
     '    location = /index.html { add_header Cache-Control "no-cache, must-revalidate" always; }' \
     '    location / { try_files $uri $uri/ /index.html; add_header Cache-Control "no-cache, must-revalidate" always; }' \
