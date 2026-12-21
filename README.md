@@ -413,3 +413,8 @@ See [docs/DEPLOY-KUBERNETES.md](./docs/DEPLOY-KUBERNETES.md) for Kubernetes depl
 See [docs/DATABASE-ROLLBACK.md](./docs/DATABASE-ROLLBACK.md) for database rollback procedures.
 
 For SCF questions: Stellar Dev Discord → #scf-general
+
+## Handsoff notes
+
+<!-- handsoff-issue-324 -->
+- #324: Require the frontend health probe to return the expected body
