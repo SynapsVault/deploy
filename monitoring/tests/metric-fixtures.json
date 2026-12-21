@@ -1,15 +1,35 @@
 [
   {
-    "series": "http_requests_total{status=\"500\",route=\"/health\",method=\"GET\"}",
+    "series": "http_requests_total{job=\"backend\",status=\"500\",route=\"/health\",method=\"GET\"}",
     "values": "0+60x10"
+  },
+  {
+    "series": "http_requests_total{job=\"backend\",status=\"200\",route=\"/health\",method=\"GET\"}",
+    "values": "0+60x10"
+  },
+  {
+    "series": "http_requests_total{job=\"other-service\",status=\"500\",route=\"/health\",method=\"GET\"}",
+    "values": "0+600x10"
+  },
+  {
+    "series": "http_requests_total{job=\"other-service\",status=\"200\",route=\"/health\",method=\"GET\"}",
+    "values": "0+600x10"
+  },
+  {
+    "series": "http_requests_total{job=\"backend\",status=\"500\",route=\"/pay\",method=\"POST\"}",
+    "values": "0+0.05x10"
+  },
+  {
+    "series": "http_requests_total{job=\"backend\",status=\"200\",route=\"/pay\",method=\"POST\"}",
+    "values": "0+0.05x10"
   },
   {
     "series": "up{job=\"backend\"}",
     "values": "0+60x10"
   },
   {
-    "series": "build_info{job=\"backend\"}",
-    "values": "0+60x10"
+    "series": "synapsvault_build_info{job=\"backend\",version=\"1.4.2\"}",
+    "values": "1+0x10"
   },
   {
     "series": "db_pool_connections{state=\"active\"}",
@@ -24,12 +44,28 @@
     "values": "0+60x10"
   },
   {
-    "series": "x402_payments_total{status=\"failure\"}",
+    "series": "x402_payments_total{job=\"backend\",status=\"failure\"}",
     "values": "0+60x10"
   },
   {
-    "series": "x402_payments_total{status=\"success\"}",
+    "series": "x402_payments_total{job=\"backend\",status=\"success\"}",
     "values": "0+60x10"
+  },
+  {
+    "series": "x402_payments_total{job=\"backend\",status=\"failure\"}",
+    "values": "0+0x10"
+  },
+  {
+    "series": "x402_payments_total{job=\"backend\",status=\"success\"}",
+    "values": "0+0.1x10"
+  },
+  {
+    "series": "x402_payments_total{job=\"backend\",status=\"failure\"}",
+    "values": "0+0x10"
+  },
+  {
+    "series": "x402_payments_total{job=\"backend\",status=\"success\"}",
+    "values": "0+0x10"
   },
   {
     "series": "db_query_duration_seconds_bucket{le=\"1\"}",
@@ -40,15 +76,63 @@
     "values": "0+60x10"
   },
   {
-    "series": "http_request_duration_seconds_bucket{le=\"1\"}",
+    "series": "http_request_duration_seconds_bucket{job=\"backend\",le=\"1\"}",
     "values": "0+60x10"
   },
   {
-    "series": "http_request_duration_seconds_bucket{le=\"+Inf\"}",
+    "series": "http_request_duration_seconds_bucket{job=\"backend\",le=\"+Inf\"}",
+    "values": "0+60x10"
+  },
+  {
+    "series": "up{job=\"blackbox-http\"}",
     "values": "0+60x10"
   },
   {
     "series": "synthetic_drill_active{drill=\"true\"}",
     "values": "0+60x10"
+    "series": "up{job=\"blackbox-http\",instance=\"blackbox-exporter:9115\"}",
+    "values": "1+60x10"
+  },
+  {
+    "series": "probe_success{job=\"blackbox-http\",instance=\"blackbox-exporter:9115\",target=\"https://frontend.example.com\"}",
+    "values": "0+60x10"
+  },
+  {
+    "series": "probe_success{job=\"blackbox-http\",instance=\"blackbox-exporter:9115\",target=\"https://frontend-healthy.example.com\"}",
+    "values": "1+60x10"
+  },
+  {
+    "series": "up{job=\"database\"}",
+    "values": "0+60x10"
+  },
+  {
+    "series": "kube_pod_container_status_restarts_total{namespace=\"staging\",pod=\"synapsvault-api-0\",container=\"api\"}",
+    "values": "0+60x10"
+  },
+  {
+    "series": "kube_pod_container_status_restarts_total{namespace=\"kube-system\",pod=\"coredns-0\",container=\"coredns\"}",
+    "values": "0+60x10"
+  },
+  {
+    "series": "probe_duration_seconds{job=\"blackbox-http\",instance=\"blackbox-exporter:9115\",target=\"https://frontend-slow-response.example.com\"}",
+    "values": "5+60x10"
+  },
+  {
+    "series": "probe_http_duration_seconds{job=\"blackbox-http\",instance=\"blackbox-exporter:9115\",target=\"https://frontend-slow-response.example.com\",phase=\"connect\"}",
+    "values": "0.01+60x10"
+  },
+  {
+    "series": "probe_duration_seconds{job=\"blackbox-http\",instance=\"blackbox-exporter:9115\",target=\"https://frontend-healthy.example.com\"}",
+    "values": "0.1+60x10"
+  },
+  {
+    "series": "probe_http_duration_seconds{job=\"blackbox-http\",instance=\"blackbox-exporter:9115\",target=\"https://frontend-healthy.example.com\",phase=\"connect\"}",
+    "values": "0.01+60x10"
+    "series": "http_request_duration_seconds_bucket{job=\"other-service\",le=\"1\"}",
+    "values": "0+600x10"
+  },
+  {
+    "series": "http_request_duration_seconds_bucket{job=\"other-service\",le=\"+Inf\"}",
+    "values": "0+600x10"
   }
 ]

@@ -24,6 +24,7 @@ All configuration referenced here lives in the [`monitoring/`](../monitoring) di
 - [Overview](#overview)
 - [Prerequisites](#prerequisites)
 - [1. Wire the backend metrics endpoint](#1-wire-the-backend-metrics-endpoint)
+- [Blackbox probes and target URL](#blackbox-probes-and-target-url)
 - [2. Deploy Prometheus and Grafana](#2-deploy-prometheus-and-grafana)
   - [Option A: Docker Compose](#option-a-docker-compose)
   - [Option B: Managed services](#option-b-managed-services)
@@ -45,6 +46,7 @@ The monitoring stack consists of:
 | Component | Purpose | Config file |
 | --- | --- | --- |
 | Prometheus | Scrapes and stores metrics | [`monitoring/prometheus.yml`](../monitoring/prometheus.yml) |
+| blackbox-exporter | Probes the monitored frontend URL over HTTP and TLS | [`monitoring/prometheus.yml`](../monitoring/prometheus.yml) (`blackbox` module) |
 | Alert rules | Defines alerting conditions | [`monitoring/alert-rules.yml`](../monitoring/alert-rules.yml) |
 | Alertmanager | Routes alerts to notification channels | [`monitoring/alertmanager.yml`](../monitoring/alertmanager.yml) |
 | Grafana | Visualizes metrics via dashboards | [`monitoring/grafana/`](../monitoring/grafana) |
@@ -99,6 +101,79 @@ Prometheus scrapes metrics over HTTP. The backend must expose a metrics endpoint
 
    Mount the password file into the Prometheus container and keep it out of version control.
 
+## Blackbox probes and target URL
+
+The `blackbox_http` and `blackbox_tls` jobs in
+[`monitoring/prometheus.yml`](../monitoring/prometheus.yml) probe the monitored
+frontend URL through the `blackbox-exporter` service. The exporter is part of
+the `monitoring` Compose profile and listens on `blackbox-exporter:9115`; both
+probe jobs forward to that address with the `http_2xx` module, so no external
+exporter is required. Start it with the rest of the stack:
+
+```bash
+docker compose --profile monitoring up -d
+```
+
+Confirm both probe jobs reach the exporter in **Prometheus → Status → Targets**
+(the `blackbox_http` and `blackbox_tls` jobs should be `UP`), or check the
+exporter directly:
+
+```bash
+curl -s 'http://localhost:9115/probe?module=http_2xx&target=http://frontend:8080' | head
+```
+
+### Configuring the monitored URL
+
+Both probe jobs share a single target setting, `MONITORING_TARGET_URL`, which
+defaults to `http://frontend:8080` so the placeholder
+`https://synapsvault.example.com` is never probed by default. Set it to the
+host you want to monitor, for example a custom HTTPS host:
+
+```bash
+export MONITORING_TARGET_URL=https://app.example.com
+docker compose --profile monitoring up -d
+```
+
+After rendering the config, verify that both probe parameters match the custom
+host:
+
+```bash
+docker compose --profile monitoring config | grep -n 'app.example.com'
+```
+
+Both the `blackbox_http` and `blackbox_tls` jobs should show the same
+`app.example.com` target.
+
+### Kubernetes-only scrape targets
+
+The `kube-state-metrics` scrape target is only meaningful in a Kubernetes
+cluster and is **opt-in** for standalone Compose. The default config does not
+scrape `kube-state-metrics:8080`. To enable it, use the cluster-enabled config
+(or set the target via the environment) and validate both configurations with
+`promtool`:
+
+```bash
+# Standalone (default) config — no kube-state-metrics target
+docker compose --profile monitoring exec prometheus \
+  promtool check config /etc/prometheus/prometheus.yml
+
+# Cluster-enabled config — includes kube-state-metrics
+docker compose --profile monitoring exec prometheus \
+  promtool check config /etc/prometheus/prometheus.cluster.yml
+```
+
+### Rule files
+
+`monitoring/alert-rules.yml` is the single authoritative rule source mounted
+into Prometheus at `/etc/prometheus/alert-rules.yml`. The dangling
+`drill-rules.yml` include has been removed; `SyntheticDrillAlert` lives in
+`alert-rules.yml` and loads exactly once. Confirm with:
+
+```bash
+docker compose --profile monitoring exec prometheus \
+  promtool check rules /etc/prometheus/alert-rules.yml
+```
+
 ## 2. Deploy Prometheus and Grafana
 
 ### Option A: Docker Compose
@@ -118,8 +193,8 @@ The repository ships a Compose file at [`docker-compose.yml`](../docker-compose.
 > ```
 
 1. Review and adjust the Compose file and the referenced config files:
-   - [`monitoring/prometheus.yml`](../monitoring/prometheus.yml) — scrape targets and rule file references.
-   - [`monitoring/alert-rules.yml`](../monitoring/alert-rules.yml) — alerting rules.
+   - [`monitoring/prometheus.yml`](../monitoring/prometheus.yml) — scrape targets, blackbox probe jobs, and rule file references.
+   - [`monitoring/alert-rules.yml`](../monitoring/alert-rules.yml) — alerting rules (the single mounted rule source).
    - [`monitoring/alertmanager.yml`](../monitoring/alertmanager.yml) — notification routing.
 
 2. Start the stack. From the repository root, include the `monitoring` profile:
@@ -145,6 +220,7 @@ The repository ships a Compose file at [`docker-compose.yml`](../docker-compose.
    - Prometheus: <http://localhost:9090>
    - Alertmanager: <http://localhost:9093>
    - Grafana: <http://localhost:3000> (default credentials `admin` / `admin` — change on first login)
+   - blackbox-exporter: <http://localhost:9115> (probe endpoint used by the `blackbox_http` and `blackbox_tls` jobs)
 
 5. To stop the stack:
 
@@ -655,6 +731,8 @@ instead of creating duplicates. If you import the dashboard manually, keep the
 ## Troubleshooting
 
 - **Targets show `DOWN`**: check the scrape target host/port and that the backend is reachable from Prometheus.
+- **Blackbox probe jobs show `DOWN`**: confirm `blackbox-exporter` is running (`docker compose --profile monitoring ps`) and that `MONITORING_TARGET_URL` points at a reachable host.
+- **`kube-state-metrics` target missing**: expected in standalone Compose; it is opt-in for cluster deployments (see [Kubernetes-only scrape targets](#kubernetes-only-scrape-targets)).
 - **No metrics in Grafana**: confirm the data source URL and that the dashboard uses the correct data source.
 - **Alerts never fire**: verify the required metrics are exported (see [Required metrics](#required-metrics)) and that the rule file is loaded.
 - **Reload fails**: ensure Prometheus was started with `--web.enable-lifecycle`.
