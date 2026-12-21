@@ -157,8 +157,28 @@ from this repo's root (compose builds the images from the sibling checkouts):
 git clone https://github.com/SynapsVault/backend  ../backend
 git clone https://github.com/SynapsVault/frontend ../frontend
 cp .env.example .env
-docker compose up --build
 ```
+
+The backend connects to the `postgres` service with TLS verification enabled,
+so PostgreSQL needs a server certificate valid for the Compose service name
+(`postgres`) and the backend needs the matching trust chain. The base
+`docker-compose.yml` supplies neither; the CI workflow generates both in a
+temporary override. Reuse that same setup locally with the helper script:
+
+```bash
+bash scripts/local-tls-up.sh
+```
+
+This generates a throwaway CA and a server certificate for `postgres` under
+`.local-tls/` (git-ignored), writes a temporary Compose override that mounts
+the private key **only** into PostgreSQL and the CA certificate into the
+backend, and then runs `docker compose up --build`. The private key never
+leaves `.local-tls/` and is never committed. Certificate verification stays
+enabled in the backend — do not disable it to work around a TLS error.
+
+Use disposable local credentials in `.env` (for example a local-only
+`DATABASE_URL` password) — never point the local stack at a production or
+shared database.
 
 Service URLs (ports are configurable in `.env`):
 
@@ -176,6 +196,38 @@ them before `backend` starts. To re-run them manually:
 ```bash
 docker compose run --rm migrate
 ```
+
+### Verifying the local TLS setup
+
+After a fresh `bash scripts/local-tls-up.sh`:
+
+1. **Database-backed request succeeds.** Confirm the backend reaches Postgres
+   over verified TLS by hitting an endpoint that reads from the database:
+
+   ```bash
+   curl -fsS http://localhost:3000/resources
+   ```
+
+   A `200` response with the resource list proves the connection is up with
+   certificate verification enabled.
+
+2. **Untrusted certificate is rejected.** Point the backend at a certificate
+   the trust chain does not cover (for example, start the stack without the
+   generated CA mounted, or connect with `sslmode=verify-full` against a
+   self-signed cert that is not in the trust store) and confirm the request
+   fails with a TLS verification error instead of returning data. This shows
+   verification is actually enforced.
+
+3. **Restart preserves data.** Restart the stack without removing volumes and
+   confirm existing rows survive:
+
+   ```bash
+   docker compose restart
+   curl -fsS http://localhost:3000/resources
+   ```
+
+   The same resources should still be returned. Avoid `docker compose down -v`
+   unless you intend to wipe the local database.
 
 ---
 
@@ -424,3 +476,11 @@ For SCF questions: Stellar Dev Discord → #scf-general
 
 <!-- handsoff-issue-311 -->
 - #311: Check the expected exit status of the Compose env fixture
+<!-- handsoff-issue-324 -->
+- #324: Require the frontend health probe to return the expected body
+
+<!-- handsoff-issue-325 -->
+- #325: Bound the negative frontend startup tests
+
+<!-- handsoff-issue-326 -->
+- #326: Exercise the actual frontend configuration generator in escaping tests

@@ -36,26 +36,37 @@ import { parseFrontendConfig } from "./frontend-config.js";
 function parseArgs(argv) {
   const opts = { base: null, frontendUrl: process.env.FRONTEND_URL || null, reportPath: process.env.SMOKE_REPORT_PATH || null };
   const rest = [];
+  const requireValue = (flag, value) => {
+    if (value === undefined || value === null || value.trim() === "" || value.startsWith("--")) {
+      throw new Error(`${flag} requires a non-empty value`);
+    }
+    return value;
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--frontend-url") {
-      opts.frontendUrl = argv[++i] ?? null;
+      opts.frontendUrl = requireValue("--frontend-url", argv[++i]);
     } else if (arg.startsWith("--frontend-url=")) {
-      opts.frontendUrl = arg.slice("--frontend-url=".length);
+      opts.frontendUrl = requireValue("--frontend-url", arg.slice("--frontend-url=".length));
     } else if (arg === "--report") {
-      opts.reportPath = argv[++i] ?? null;
+      opts.reportPath = requireValue("--report", argv[++i]);
     } else if (arg.startsWith("--report=")) {
-      opts.reportPath = arg.slice("--report=".length);
+      opts.reportPath = requireValue("--report", arg.slice("--report=".length));
+    } else if (arg.startsWith("-")) {
+      throw new Error(`Unsupported option: ${arg}`);
     } else {
       rest.push(arg);
     }
+  }
+  if (rest.length > 1) {
+    throw new Error(`Unexpected positional argument(s): ${rest.slice(1).join(" ")}`);
   }
   opts.base = rest[0] ?? null;
   return opts;
 }
 
 const OPTS = parseArgs(process.argv.slice(2));
-const EXPECTED_NETWORK = (process.env.EXPECTED_NETWORK ?? "testnet").toLowerCase();
+const EXPECTED_NETWORK = (process.env.EXPECTED_NETWORK ?? "testnet").trim().toLowerCase();
 const EXPECTED_CONTRACT_ID = process.env.EXPECTED_CONTRACT_ID ?? null;
 // ── Configuration validation (runs before any network calls) ────────────────
 
@@ -63,6 +74,23 @@ function configError(message) {
   console.error(`\n  ❌ Configuration error: ${message}\n`);
   process.exit(1);
 }
+
+if (!EXPECTED_NETWORK) {
+  configError("EXPECTED_NETWORK must not be empty.");
+}
+
+// Normalize a network identifier for exact comparison (trim + lowercase).
+function normalizeNetwork(value) {
+  return String(value ?? "").trim().toLowerCase();
+}
+let OPTS;
+try {
+  OPTS = parseArgs(process.argv.slice(2));
+} catch (err) {
+  configError(err.message);
+}
+const EXPECTED_NETWORK = (process.env.EXPECTED_NETWORK ?? "testnet").toLowerCase();
+const EXPECTED_CONTRACT_ID = process.env.EXPECTED_CONTRACT_ID ?? null;
 
 // Base URL — parse and normalize so a trailing slash never produces `//`.
 const RAW_BASE = OPTS.base ?? process.env.BACKEND_URL ?? "http://localhost:3000";
@@ -224,12 +252,25 @@ async function waitForBackend() {
 console.log(`\n▸ SynapsVault smoke test — ${BASE}\n`);
 
 // Wait for the stack to accept traffic before running checks.
+let backendReady = true;
 try {
   await waitForBackend();
 } catch (err) {
-  console.error(`  ❌ ${err.message}`);
-  process.exit(1);
+  backendReady = false;
+  const message = sanitize(err?.message ?? err);
+  console.error(`  ❌ Backend readiness  →  ${message}`);
+  failed++;
+  reportEntries.push({
+    name: "Backend readiness",
+    durationMs: READY_TIMEOUT_MS,
+    ok: false,
+    status: "failed",
+    result: null,
+    error: message,
+  });
 }
+
+if (backendReady) {
 
 // Health — require HTTP 200 plus the documented healthy state.
 await check("Backend health", async () => {
@@ -270,8 +311,8 @@ await check("On-chain registry reachable", async () => {
 
   const network = d.network ?? d.networkPassphrase ?? d.network_passphrase;
   if (network !== undefined && network !== null) {
-    const actual = String(network).toLowerCase();
-    if (!actual.includes(EXPECTED_NETWORK)) {
+    const actual = normalizeNetwork(network);
+    if (actual !== EXPECTED_NETWORK) {
       throw new Error(
         `Registry network mismatch: expected '${EXPECTED_NETWORK}', got '${network}'`
       );
@@ -427,7 +468,7 @@ if (OPTS.frontendUrl) {
     if (!network) {
       throw new Error("Frontend config.js does not expose a network value");
     }
-    if (!network.toLowerCase().includes(EXPECTED_NETWORK)) {
+    if (normalizeNetwork(network) !== EXPECTED_NETWORK) {
       throw new Error(
         `Frontend network mismatch: expected '${EXPECTED_NETWORK}', got '${network}'`
       );
@@ -446,6 +487,8 @@ if (OPTS.frontendUrl) {
     return `network=${network}, apiBase=${apiBase}`;
   });
 }
+
+} // end if (backendReady)
 
 // Summary
 console.log(`\n${"─".repeat(50)}`);
