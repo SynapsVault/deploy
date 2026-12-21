@@ -1,11 +1,21 @@
 """Verify routing and inhibition on the rendered config without sending alerts."""
+import re
 import subprocess
 import sys
 import yaml
 
 path = sys.argv[1]
 with open(path) as source:
-    config = yaml.safe_load(source)
+    raw = source.read()
+    config = yaml.safe_load(raw)
+
+# No unresolved receiver placeholders should remain in the rendered config.
+unresolved = re.findall(r"\$\{[^}]*\}", raw)
+assert not unresolved, f"Unresolved placeholders remain: {unresolved}"
+
+# Validate the rendered config with amtool using dummy values.
+subprocess.check_call(["amtool", "config", "check", "--config.file=" + path])
+
 assert set(config["route"]["group_by"]) == {"alertname", "severity"}
 assert config["inhibit_rules"]
 for rule in config["inhibit_rules"]:

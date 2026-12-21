@@ -138,8 +138,18 @@ async function get(path) {
 }
 
 function extractCatalogItems(catalog) {
-  const items = catalog?.resources ?? catalog?.data ?? catalog;
-  return Array.isArray(items) ? items : [];
+  if (Array.isArray(catalog)) return catalog;
+  if (catalog && typeof catalog === "object") {
+    if (Array.isArray(catalog.resources)) return catalog.resources;
+    if (Array.isArray(catalog.data)) return catalog.data;
+  }
+  const preview =
+    typeof catalog === "string"
+      ? catalog.slice(0, 120)
+      : JSON.stringify(catalog)?.slice(0, 120);
+  throw new Error(
+    `Unexpected catalog response shape (expected an array or { resources: [...] }): ${preview}`
+  );
 }
 
 function findExistingResource(items, resource) {
@@ -181,6 +191,12 @@ for (let i = 0; i < publishers.length; i++) {
   const needsPublish = RESOURCES.some(
     (r) => r.publisherIdx === i && !findExistingResource(existingItems, r)
   );
+
+  if (!needsPublish) {
+    console.log(`  ℹ  ${pub.name}: all resources already seeded — skipping publisher creation`);
+    apiKeys.push(pub.envApiKey);
+    continue;
+  }
 
   try {
     console.log(`  Creating publisher: ${pub.name}…`);
@@ -249,9 +265,13 @@ try {
   const catalog = await get("/resources?listed=true");
   const items = extractCatalogItems(catalog);
   console.log(`  ✅ Catalog has ${items.length} listed resource(s)\n`);
-  if (items.length < RESOURCES.length) {
+  const missingTitles = RESOURCES.filter(
+    (r) => !items.some((item) => item && item.title === r.title)
+  ).map((r) => r.title);
+  if (missingTitles.length > 0) {
     console.error(
-      `  ❌ Expected at least ${RESOURCES.length} catalog resources, found ${items.length}`
+      `  ❌ Missing ${missingTitles.length} expected catalog resource(s):\n` +
+        missingTitles.map((t) => `     - ${t}`).join("\n")
     );
     failures++;
   }

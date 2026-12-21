@@ -24,6 +24,7 @@ All configuration referenced here lives in the [`monitoring/`](../monitoring) di
 - [Overview](#overview)
 - [Prerequisites](#prerequisites)
 - [1. Wire the backend metrics endpoint](#1-wire-the-backend-metrics-endpoint)
+- [Blackbox probes and target URL](#blackbox-probes-and-target-url)
 - [2. Deploy Prometheus and Grafana](#2-deploy-prometheus-and-grafana)
   - [Option A: Docker Compose](#option-a-docker-compose)
   - [Option B: Managed services](#option-b-managed-services)
@@ -45,6 +46,7 @@ The monitoring stack consists of:
 | Component | Purpose | Config file |
 | --- | --- | --- |
 | Prometheus | Scrapes and stores metrics | [`monitoring/prometheus.yml`](../monitoring/prometheus.yml) |
+| blackbox-exporter | Probes the monitored frontend URL over HTTP and TLS | [`monitoring/prometheus.yml`](../monitoring/prometheus.yml) (`blackbox` module) |
 | Alert rules | Defines alerting conditions | [`monitoring/alert-rules.yml`](../monitoring/alert-rules.yml) |
 | Alertmanager | Routes alerts to notification channels | [`monitoring/alertmanager.yml`](../monitoring/alertmanager.yml) |
 | Grafana | Visualizes metrics via dashboards | [`monitoring/grafana/`](../monitoring/grafana) |
@@ -99,6 +101,79 @@ Prometheus scrapes metrics over HTTP. The backend must expose a metrics endpoint
 
    Mount the password file into the Prometheus container and keep it out of version control.
 
+## Blackbox probes and target URL
+
+The `blackbox_http` and `blackbox_tls` jobs in
+[`monitoring/prometheus.yml`](../monitoring/prometheus.yml) probe the monitored
+frontend URL through the `blackbox-exporter` service. The exporter is part of
+the `monitoring` Compose profile and listens on `blackbox-exporter:9115`; both
+probe jobs forward to that address with the `http_2xx` module, so no external
+exporter is required. Start it with the rest of the stack:
+
+```bash
+docker compose --profile monitoring up -d
+```
+
+Confirm both probe jobs reach the exporter in **Prometheus → Status → Targets**
+(the `blackbox_http` and `blackbox_tls` jobs should be `UP`), or check the
+exporter directly:
+
+```bash
+curl -s 'http://localhost:9115/probe?module=http_2xx&target=http://frontend:8080' | head
+```
+
+### Configuring the monitored URL
+
+Both probe jobs share a single target setting, `MONITORING_TARGET_URL`, which
+defaults to `http://frontend:8080` so the placeholder
+`https://synapsvault.example.com` is never probed by default. Set it to the
+host you want to monitor, for example a custom HTTPS host:
+
+```bash
+export MONITORING_TARGET_URL=https://app.example.com
+docker compose --profile monitoring up -d
+```
+
+After rendering the config, verify that both probe parameters match the custom
+host:
+
+```bash
+docker compose --profile monitoring config | grep -n 'app.example.com'
+```
+
+Both the `blackbox_http` and `blackbox_tls` jobs should show the same
+`app.example.com` target.
+
+### Kubernetes-only scrape targets
+
+The `kube-state-metrics` scrape target is only meaningful in a Kubernetes
+cluster and is **opt-in** for standalone Compose. The default config does not
+scrape `kube-state-metrics:8080`. To enable it, use the cluster-enabled config
+(or set the target via the environment) and validate both configurations with
+`promtool`:
+
+```bash
+# Standalone (default) config — no kube-state-metrics target
+docker compose --profile monitoring exec prometheus \
+  promtool check config /etc/prometheus/prometheus.yml
+
+# Cluster-enabled config — includes kube-state-metrics
+docker compose --profile monitoring exec prometheus \
+  promtool check config /etc/prometheus/prometheus.cluster.yml
+```
+
+### Rule files
+
+`monitoring/alert-rules.yml` is the single authoritative rule source mounted
+into Prometheus at `/etc/prometheus/alert-rules.yml`. The dangling
+`drill-rules.yml` include has been removed; `SyntheticDrillAlert` lives in
+`alert-rules.yml` and loads exactly once. Confirm with:
+
+```bash
+docker compose --profile monitoring exec prometheus \
+  promtool check rules /etc/prometheus/alert-rules.yml
+```
+
 ## 2. Deploy Prometheus and Grafana
 
 ### Option A: Docker Compose
@@ -118,8 +193,8 @@ The repository ships a Compose file at [`docker-compose.yml`](../docker-compose.
 > ```
 
 1. Review and adjust the Compose file and the referenced config files:
-   - [`monitoring/prometheus.yml`](../monitoring/prometheus.yml) — scrape targets and rule file references.
-   - [`monitoring/alert-rules.yml`](../monitoring/alert-rules.yml) — alerting rules.
+   - [`monitoring/prometheus.yml`](../monitoring/prometheus.yml) — scrape targets, blackbox probe jobs, and rule file references.
+   - [`monitoring/alert-rules.yml`](../monitoring/alert-rules.yml) — alerting rules (the single mounted rule source).
    - [`monitoring/alertmanager.yml`](../monitoring/alertmanager.yml) — notification routing.
 
 2. Start the stack. From the repository root, include the `monitoring` profile:
@@ -145,6 +220,7 @@ The repository ships a Compose file at [`docker-compose.yml`](../docker-compose.
    - Prometheus: <http://localhost:9090>
    - Alertmanager: <http://localhost:9093>
    - Grafana: <http://localhost:3000> (default credentials `admin` / `admin` — change on first login)
+   - blackbox-exporter: <http://localhost:9115> (probe endpoint used by the `blackbox_http` and `blackbox_tls` jobs)
 
 5. To stop the stack:
 
@@ -286,6 +362,43 @@ The drill sends a **synthetic** alert through the configured monitoring pipeline
 (Prometheus → Alertmanager → notification receiver) and captures evidence that
 both the firing and resolved notifications were delivered. It does **not**
 modify any real incident alert thresholds, alert rules, or production routes.
+
+### Synthetic drill scrape (opt-in)
+
+The synthetic drill metric source is **disabled by default**: `monitoring/prometheus.yml`
+contains no drill scrape target, so a fresh checkout never scrapes an undefined
+`drill-exporter` host and never emits a static `drill="true"` series.
+
+To exercise the drill end to end, activate it explicitly:
+
+1. Start a real metric source for the drill (any endpoint that serves Prometheus
+   exposition format, e.g. a small exporter or the backend's `/metrics` behind a
+   dedicated path). Note its `host:port`.
+2. Set the opt-in switch and the target in your environment (or `.env`) before
+   starting Prometheus:
+
+   ```bash
+   export PROMETHEUS_DRILL_ENABLED=true
+   export PROMETHEUS_DRILL_TARGET=drill-exporter:9101
+   ```
+
+   The drill scrape job is only rendered when `PROMETHEUS_DRILL_ENABLED=true`;
+   the `drill="true"` label is attached by that job's relabeling, not statically
+   in the base config.
+3. Restart Prometheus (`docker compose --profile monitoring restart prometheus`)
+   and confirm the drill job appears under **Status → Targets** and is `UP`.
+
+To return to the default state, unset the switch (or set it to `false`), remove
+`PROMETHEUS_DRILL_TARGET`, and restart Prometheus. Verify no drill target is
+present:
+
+```bash
+curl -s http://localhost:9090/api/v1/targets \
+  | grep -c '"job":"drill"'   # expected: 0
+```
+
+A local fixture under `monitoring/tests/` exercises both the default (no drill
+target) and the activated (drill target resolves) states.
 
 ### How it works
 
@@ -618,6 +731,8 @@ instead of creating duplicates. If you import the dashboard manually, keep the
 ## Troubleshooting
 
 - **Targets show `DOWN`**: check the scrape target host/port and that the backend is reachable from Prometheus.
+- **Blackbox probe jobs show `DOWN`**: confirm `blackbox-exporter` is running (`docker compose --profile monitoring ps`) and that `MONITORING_TARGET_URL` points at a reachable host.
+- **`kube-state-metrics` target missing**: expected in standalone Compose; it is opt-in for cluster deployments (see [Kubernetes-only scrape targets](#kubernetes-only-scrape-targets)).
 - **No metrics in Grafana**: confirm the data source URL and that the dashboard uses the correct data source.
 - **Alerts never fire**: verify the required metrics are exported (see [Required metrics](#required-metrics)) and that the rule file is loaded.
 - **Reload fails**: ensure Prometheus was started with `--web.enable-lifecycle`.
@@ -635,6 +750,68 @@ Route alerts to the receivers under `route:` and reload Alertmanager (or restart
 3. Confirm Grafana renders the dashboard panels with live data.
 4. Run the controlled alert-delivery drill (see [Alert-delivery drill](#alert-delivery-drill)) and confirm the synthetic alert fires and resolves through the configured receiver. Do not lower production thresholds to test delivery.
 
+### Environment labels on locally scraped backend metrics
+
+`PROMETHEUS_ENVIRONMENT` is rendered into the Prometheus config before the
+container starts, so the resolved value is applied to **both** the external
+label (`external_labels.environment`) and the backend scrape target's
+`environment` label. The relabel rules keep their existing capture groups
+unchanged; the environment is added as a label, not via a relabel capture.
+
+Verify a backend series carries the resolved environment:
+
+```bash
+# Default environment
+curl -s 'http://localhost:9090/api/v1/query?query=build_info' \
+  | grep -o '"environment":"[^"]*"'
+
+# Custom environment: set PROMETHEUS_ENVIRONMENT=staging, restart Prometheus, re-run
+```
+
+The same query should report the custom value after the restart.
+
+### Backend revision label
+
+The static backend scrape does **not** read Kubernetes pod metadata
+(`__meta_kubernetes_pod_label_version` is only populated by Kubernetes service
+discovery, not static discovery). The revision shown on the dashboard comes
+from either:
+
+- an explicit optional `release` label configured on the backend scrape target
+  (set `PROMETHEUS_BACKEND_RELEASE` when you want to pin it), or
+- the backend's own `build_info{version="..."}` metric, which is the default
+  source for the **Deployed version** panel.
+
+Verify the backend series carries the intended revision when configured:
+
+```bash
+curl -s 'http://localhost:9090/api/v1/query?query=build_info' \
+  | grep -o '"version":"[^"]*"'
+```
+
+### Alertmanager receiver rendering
+
+`monitoring/alertmanager.yml` is a template. Compose renders it into the runtime
+config **before** Alertmanager starts, substituting the receiver settings from
+your environment (`.env` or exported variables). Credentials are never echoed to
+the logs during rendering.
+
+- A usable local default is provided, so `docker compose --profile monitoring up -d`
+  works out of the box without any receiver secrets.
+- To supply real settings, set the receiver variables in `.env` and restart
+  Alertmanager.
+- Validate the rendered config with `amtool` using dummy values and confirm no
+  unresolved receiver placeholders remain:
+
+  ```bash
+  docker compose --profile monitoring exec alertmanager \
+    amtool check-config /etc/alertmanager/alertmanager.yml
+  grep -nE '<[A-Z_]+>|\$\{?[A-Z_]+\}?' monitoring/alertmanager.yml || true
+  ```
+
+  The `amtool` check should report success and the placeholder scan should find
+  nothing in the rendered runtime config.
+
 ## Notes
 
 - The `ServiceMonitor` resources select the backend and frontend `Service`s by
@@ -647,5 +824,8 @@ Route alerts to the receivers under `route:` and reload Alertmanager (or restart
   fields unless you also update every link that references them.
 - **Monitoring containers not started:** they are behind the `monitoring` profile. Start them with `docker compose --profile monitoring up -d`.
 - **Prometheus target down:** verify the backend metrics endpoint is reachable from the Prometheus container and the scrape target host/port is correct.
-- **No alerts delivered:** check Alertmanager logs (`docker compose --profile monitoring logs alertmanager`) and confirm receiver credentials and routing are correct.
+- **No alerts delivered:** check Alertmanager logs (`docker compose --profile monitoring logs alertmanager`) and confirm receiver credentials and routing are correct. Validate the rendered config with `amtool check-config` and confirm no unresolved receiver placeholders remain.
 - **Grafana shows no data:** confirm the Prometheus data source URL and that the dashboard queries match your metric names.
+- **Drill target missing:** the drill scrape is opt-in. Set `PROMETHEUS_DRILL_ENABLED=true` and `PROMETHEUS_DRILL_TARGET` to a working metric source, then restart Prometheus. Unset them to return to the default (no drill target).
+- **Wrong `environment` label:** confirm `PROMETHEUS_ENVIRONMENT` is set before Prometheus starts; it is rendered into both external and scrape labels.
+- **Version panel empty:** confirm the backend exports `build_info{version="..."}` or that an explicit optional release label is configured on the backend scrape target.
