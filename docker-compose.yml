@@ -164,6 +164,11 @@ services:
       # Target probed by the blackbox HTTP/TLS jobs in monitoring/prometheus.yml.
       # Defaults to the in-stack frontend; override with MONITORING_TARGET_URL.
       MONITORING_TARGET_URL: ${MONITORING_TARGET_URL:-http://frontend:8080}
+      # Backup telemetry expectation. The backup scrape job is disabled in
+      # monitoring/prometheus.yml for this Compose stack, so BackupMetricsMissing
+      # is suppressed by default. Set BACKUP_TELEMETRY_EXPECTED=true when the
+      # stack is pointed at a host running node_exporter with backup metrics.
+      BACKUP_TELEMETRY_EXPECTED: ${BACKUP_TELEMETRY_EXPECTED:-false}
     profiles:
       - monitoring
     volumes:

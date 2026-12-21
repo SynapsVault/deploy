@@ -85,11 +85,14 @@ tests:
         alertname: BackupStale
         exp_alerts: []
 
-  # Absent backup telemetry: no soroban_backup_* series at all, so the
-  # metrics pipeline is disconnected and BackupMetricsMissing must fire.
+  # Absent backup telemetry in an enabled deployment: no soroban_backup_* series
+  # at all, so the metrics pipeline is disconnected and BackupMetricsMissing
+  # must fire.
   - interval: 1m
     input_series:
       - series: 'up{job="backend",instance="backend:8080"}'
+        values: '1x30'
+      - series: 'backup_telemetry_expected{deployment="enabled"}'
         values: '1x30'
     alert_rule_test:
       - eval_time: 30m
@@ -102,6 +105,20 @@ tests:
               summary: "Backup metrics are not being exported"
               description: "Prometheus has not received soroban_backup_success / soroban_backup_last_success_timestamp_seconds for more than 15 minutes. This indicates the backup metrics pipeline is disconnected (exporter or scrape target missing), not that a backup run failed. BackupJobFailed and BackupStale cannot fire while these metrics are absent."
               runbook_url: "https://docs.example.com/runbooks/missing-metrics"
+
+  # Local Compose deployment: the backup scrape job is commented out and no
+  # backup telemetry is expected, so BackupMetricsMissing must stay quiet even
+  # though no soroban_backup_* series are present.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="backend",instance="backend:8080"}'
+        values: '1x30'
+      - series: 'backup_telemetry_expected{deployment="local"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: BackupMetricsMissing
+        exp_alerts: []
 
   # Backup process reporting failure: telemetry is present but the last
   # backup failed, so BackupJobFailed fires and BackupMetricsMissing must not.
@@ -125,6 +142,150 @@ tests:
               runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/backup-failed.md
       - eval_time: 30m
         alertname: BackupMetricsMissing
+        exp_alerts: []
+
+  # BackupMetricsStale: the textfile exporter is scraped every minute, so the
+  # scrape timestamp of soroban_backup_success is always fresh. Staleness must
+  # instead be measured from soroban_backup_last_run_timestamp_seconds, which
+  # backup.sh writes with the actual run time. A 27-hour-old run must alert
+  # and retain the reporting instance label.
+  - interval: 1m
+    input_series:
+      - series: 'soroban_backup_success{instance="backup:9100"}'
+        values: '1x30'
+      - series: 'soroban_backup_last_run_timestamp_seconds{instance="backup:9100"}'
+        values: '-97200x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: BackupMetricsStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: backend
+              instance: backup:9100
+            exp_annotations:
+              summary: "Backup metrics are stale for backup:9100"
+              description: "The last backup run reported by backup:9100 (soroban_backup_last_run_timestamp_seconds) is more than 26 hours old. The exporter is being scraped but the backup job has not run."
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/backup-stale.md
+
+  # BackupMetricsStale negative case: a recent failed run has a fresh
+  # last-run timestamp, so the staleness alert must not fire even though
+  # soroban_backup_success is 0 (BackupJobFailed covers that).
+  - interval: 1m
+    input_series:
+      - series: 'soroban_backup_success{instance="backup:9100"}'
+        values: '0x30'
+      - series: 'soroban_backup_last_run_timestamp_seconds{instance="backup:9100"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: BackupMetricsStale
+        exp_alerts: []
+
+  # BackupRetentionFailed: the upload succeeded but cleanup failed, so the
+  # retention warning must fire independently of the upload result.
+  - interval: 1m
+    input_series:
+      - series: 'soroban_backup_upload_success{instance="backup:9100"}'
+        values: '1x30'
+      - series: 'soroban_backup_retention_success{instance="backup:9100"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: BackupRetentionFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: backend
+              instance: backup:9100
+            exp_annotations:
+              summary: "Backup retention cleanup failed for backup:9100"
+              description: "The most recent backup retention cleanup for backup:9100 did not succeed (soroban_backup_retention_success == 0, written by scripts/backup.sh) for more than 5 minutes. Uploads may still succeed while old backups accumulate."
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/backup-failed.md
+
+  # BackupRetentionFailed negative case: retention cleanup was skipped (or
+  # succeeded), reported as soroban_backup_retention_success == 1, so the
+  # warning must stay quiet.
+  - interval: 1m
+    input_series:
+      - series: 'soroban_backup_upload_success{instance="backup:9100"}'
+        values: '1x30'
+      - series: 'soroban_backup_retention_success{instance="backup:9100"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: BackupRetentionFailed
+        exp_alerts: []
+
+  # PostgreSQL size thresholds: the exporter is scraped with job="database".
+  # Below 10 GiB: no alert.
+  - interval: 1m
+    input_series:
+      - series: 'pg_database_size_bytes{job="database",instance="postgres:9187",datname="soroban"}'
+        values: '5368709120x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PostgresDatabaseSizeHigh
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: PostgresDatabaseSizeCritical
+        exp_alerts: []
+
+  # Between 10 and 50 GiB: warning only.
+  - interval: 1m
+    input_series:
+      - series: 'pg_database_size_bytes{job="database",instance="postgres:9187",datname="soroban"}'
+        values: '21474836480x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PostgresDatabaseSizeHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: backend
+              job: database
+              instance: postgres:9187
+              datname: soroban
+            exp_annotations:
+              summary: "PostgreSQL database soroban size is above 10 GiB"
+              description: "Database soroban on postgres:9187 is 20.0 GiB, exceeding the 10 GiB warning threshold."
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/postgres-database-size.md
+      - eval_time: 10m
+        alertname: PostgresDatabaseSizeCritical
+        exp_alerts: []
+
+  # Above 50 GiB: critical.
+  - interval: 1m
+    input_series:
+      - series: 'pg_database_size_bytes{job="database",instance="postgres:9187",datname="soroban"}'
+        values: '64424509440x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PostgresDatabaseSizeCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: backend
+              job: database
+              instance: postgres:9187
+              datname: soroban
+            exp_annotations:
+              summary: "PostgreSQL database soroban size is above 50 GiB"
+              description: "Database soroban on postgres:9187 is 60.0 GiB, exceeding the 50 GiB critical threshold."
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/postgres-database-size.md
+
+  # Negative case: the old job="postgres" selector must no longer match, so a
+  # large database scraped under that job label produces no alert.
+  - interval: 1m
+    input_series:
+      - series: 'pg_database_size_bytes{job="postgres",instance="postgres:9187",datname="soroban"}'
+        values: '64424509440x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PostgresDatabaseSizeHigh
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: PostgresDatabaseSizeCritical
         exp_alerts: []
 
   - interval: 1m
@@ -225,6 +386,88 @@ tests:
         alertname: BackendAvailabilityErrorBudgetSlowBurn
         exp_alerts: []
 
+  # Isolation: a failing staging backend must alert on its own namespace even
+  # while production is healthy and an unrelated service is very busy.
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="backend",namespace="staging",status="500"}'
+        values: '0+60x10'
+      - series: 'http_requests_total{job="backend",namespace="staging",status="200"}'
+        values: '0+540x10'
+      - series: 'http_requests_total{job="backend",namespace="production",status="500"}'
+        values: '0+0x10'
+      - series: 'http_requests_total{job="backend",namespace="production",status="200"}'
+        values: '0+600x10'
+      - series: 'http_requests_total{job="unrelated",namespace="other",status="500"}'
+        values: '0+6000x10'
+      - series: 'http_requests_total{job="unrelated",namespace="other",status="200"}'
+        values: '0+0x10'
+      - series: 'http_request_duration_seconds_bucket{job="backend",namespace="staging",le="0.5"}'
+        values: '0+10x10'
+      - series: 'http_request_duration_seconds_bucket{job="backend",namespace="staging",le="+Inf"}'
+        values: '0+100x10'
+      - series: 'http_request_duration_seconds_bucket{job="backend",namespace="production",le="0.5"}'
+        values: '0+100x10'
+      - series: 'http_request_duration_seconds_bucket{job="backend",namespace="production",le="+Inf"}'
+        values: '0+100x10'
+      - series: 'http_request_duration_seconds_bucket{job="unrelated",namespace="other",le="0.5"}'
+        values: '0+0x10'
+      - series: 'http_request_duration_seconds_bucket{job="unrelated",namespace="other",le="+Inf"}'
+        values: '0+1000x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: backend
+              job: backend
+              namespace: staging
+            exp_annotations:
+              summary: "High HTTP error rate in staging (10%)"
+              description: "More than 5% of backend HTTP requests in namespace staging have returned 5xx responses over the last 5 minutes."
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/http-5xx.md
+      - eval_time: 10m
+        alertname: HighRequestLatency
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: backend
+              job: backend
+              namespace: staging
+            exp_annotations:
+              summary: "High HTTP request latency in staging"
+              description: "More than 10% of backend HTTP requests in namespace staging have exceeded 0.5s over the last 5 minutes."
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/http-latency.md
+
+  # Isolation: errors and latency confined to an unrelated high-volume service
+  # must not fire the backend HTTP alerts.
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="backend",namespace="production",status="500"}'
+        values: '0+0x10'
+      - series: 'http_requests_total{job="backend",namespace="production",status="200"}'
+        values: '0+600x10'
+      - series: 'http_requests_total{job="unrelated",namespace="other",status="500"}'
+        values: '0+6000x10'
+      - series: 'http_requests_total{job="unrelated",namespace="other",status="200"}'
+        values: '0+0x10'
+      - series: 'http_request_duration_seconds_bucket{job="backend",namespace="production",le="0.5"}'
+        values: '0+100x10'
+      - series: 'http_request_duration_seconds_bucket{job="backend",namespace="production",le="+Inf"}'
+        values: '0+100x10'
+      - series: 'http_request_duration_seconds_bucket{job="unrelated",namespace="other",le="0.5"}'
+        values: '0+0x10'
+      - series: 'http_request_duration_seconds_bucket{job="unrelated",namespace="other",le="+Inf"}'
+        values: '0+1000x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HighErrorRate
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: HighRequestLatency
+        exp_alerts: []
+
   # Shared metric fixture set: the canonical series names and labels used by
   # the alert rules, the Alertmanager route regression fixtures and the
   # Grafana PromQL validation. Keep this in sync with
@@ -239,8 +482,16 @@ tests:
         values: '0+999x10'
       - series: 'soroban_backup_last_success_timestamp_seconds'
         values: '0+1x10'
+      - series: 'soroban_backup_last_run_timestamp_seconds'
+        values: '0+1x10'
       - series: 'soroban_backup_success'
         values: '1x10'
+      - series: 'soroban_backup_upload_success'
+        values: '1x10'
+      - series: 'soroban_backup_retention_success'
+        values: '1x10'
+      - series: 'pg_database_size_bytes{job="database",instance="postgres:9187",datname="soroban"}'
+        values: '1073741824x10'
       - series: 'synthetic_drill_active{drill="true"}'
         values: '0x10'
     alert_rule_test:
@@ -257,8 +508,210 @@ tests:
         alertname: BackupMetricsMissing
         exp_alerts: []
       - eval_time: 10m
+        alertname: BackupMetricsStale
+        exp_alerts: []
+      - eval_time: 10m
         alertname: BackupJobFailed
         exp_alerts: []
       - eval_time: 10m
+        alertname: BackupRetentionFailed
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: PostgresDatabaseSizeHigh
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: PostgresDatabaseSizeCritical
+        exp_alerts: []
+      - eval_time: 10m
         alertname: SyntheticDrillAlert
+
+  # --- #332: distinguish a failed blackbox scrape from a failed frontend probe ---
+
+  # Exporter down: the blackbox exporter itself cannot be scraped, so up == 0
+  # and probe_success disappears. BlackboxExporterDown must fire and
+  # FrontendDown must not (it cannot evaluate without probe_success).
+  - interval: 1m
+    input_series:
+      - series: 'up{job="blackbox-http",instance="blackbox-exporter:9115"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: BlackboxExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: platform
+              job: blackbox-http
+              instance: blackbox-exporter:9115
+            exp_annotations:
+              summary: Blackbox exporter blackbox-exporter:9115 is down
+              description: Prometheus cannot scrape the blackbox exporter blackbox-exporter:9115 (job blackbox-http) for more than 1 minute. Frontend probe results are unavailable, so FrontendDown cannot be evaluated.
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/blackbox-exporter-down.md
+      - eval_time: 10m
+        alertname: FrontendDown
+        exp_alerts: []
+
+  # Target down: the exporter is healthy (up == 1) but the probed frontend
+  # returns probe_success == 0. FrontendDown must fire and
+  # BlackboxExporterDown must not.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="blackbox-http",instance="blackbox-exporter:9115"}'
+        values: '1x10'
+      - series: 'probe_success{job="blackbox-http",instance="blackbox-exporter:9115",target="https://frontend.example.com"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FrontendDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: frontend
+              job: blackbox-http
+              instance: blackbox-exporter:9115
+              target: https://frontend.example.com
+            exp_annotations:
+              summary: Frontend probe https://frontend.example.com is failing
+              description: The blackbox probe for https://frontend.example.com has returned probe_success == 0 for more than 1 minute.
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/frontend-down.md
+      - eval_time: 10m
+        alertname: BlackboxExporterDown
+        exp_alerts: []
+
+  # Healthy probes: exporter up and probe_success == 1, so neither fires.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="blackbox-http",instance="blackbox-exporter:9115"}'
+        values: '1x10'
+      - series: 'probe_success{job="blackbox-http",instance="blackbox-exporter:9115",target="https://frontend.example.com"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: BlackboxExporterDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: FrontendDown
+        exp_alerts: []
+
+  # --- #333: detect a missing database scrape target ---
+
+  # Missing series: no up{job="database"} at all, so DatabaseTargetMissing
+  # must fire while DatabaseExporterDown (up == 0) must not.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="backend",instance="backend:8080"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: DatabaseTargetMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: platform
+            exp_annotations:
+              summary: Database scrape target is missing
+              description: Prometheus has no up{job="database"} series for more than 5 minutes. The database scrape target has disappeared from service discovery, so DatabaseExporterDown cannot evaluate.
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/missing-metrics
+      - eval_time: 10m
+        alertname: DatabaseExporterDown
+        exp_alerts: []
+
+  # Exporter returning up == 0: the series exists and reports failure, so
+  # DatabaseExporterDown fires and DatabaseTargetMissing must not.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="database",instance="postgres-exporter:9187"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: DatabaseExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: platform
+              job: database
+              instance: postgres-exporter:9187
+            exp_annotations:
+              summary: Database exporter postgres-exporter:9187 is down
+              description: Prometheus cannot scrape the database exporter postgres-exporter:9187 (job database) for more than 1 minute.
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/database-exporter-down.md
+      - eval_time: 10m
+        alertname: DatabaseTargetMissing
+        exp_alerts: []
+
+  # --- #334: limit pod restart notifications to SynapsVault workloads ---
+
+  # Identical restart counts in a supported application namespace (staging)
+  # and a system namespace (kube-system). Only the application namespace may
+  # fire PodCrashLooping / PodRestartingFrequently.
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{namespace="staging",pod="api-0",container="api"}'
+        values: '0+1x20'
+      - series: 'kube_pod_container_status_restarts_total{namespace="kube-system",pod="coredns-0",container="coredns"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PodCrashLooping
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: backend
+              namespace: staging
+              pod: api-0
+              container: api
+            exp_annotations:
+              summary: Pod api-0 in namespace staging is crash looping
+              description: Container api in pod staging/api-0 has restarted more than 5 times in the last 15 minutes.
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/pod-crash-looping.md
+      - eval_time: 20m
+        alertname: PodRestartingFrequently
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: backend
+              namespace: staging
+              pod: api-0
+              container: api
+            exp_annotations:
+              summary: Pod api-0 in namespace staging is restarting frequently
+              description: Container api in pod staging/api-0 has restarted more than 3 times in the last 1 hour.
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/pod-restarting-frequently.md
+
+  # --- #335: measure total frontend probe latency in FrontendSlowResponse ---
+
+  # Slow response with fast connection setup: total probe duration is high
+  # while the connect phase is low, so FrontendSlowResponse must fire.
+  - interval: 1m
+    input_series:
+      - series: 'probe_duration_seconds{job="blackbox-http",instance="blackbox-exporter:9115",target="https://frontend.example.com"}'
+        values: '3x10'
+      - series: 'probe_http_duration_seconds{job="blackbox-http",instance="blackbox-exporter:9115",target="https://frontend.example.com",phase="connect"}'
+        values: '0.01x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FrontendSlowResponse
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: frontend
+              job: blackbox-http
+              instance: blackbox-exporter:9115
+              target: https://frontend.example.com
+            exp_annotations:
+              summary: Frontend probe https://frontend.example.com is slow
+              description: The end-to-end blackbox probe for https://frontend.example.com has taken more than 2 seconds for more than 5 minutes (probe_duration_seconds).
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/frontend-slow-response.md
+
+  # Healthy response: total probe duration is low, so FrontendSlowResponse
+  # must not fire.
+  - interval: 1m
+    input_series:
+      - series: 'probe_duration_seconds{job="blackbox-http",instance="blackbox-exporter:9115",target="https://frontend.example.com"}'
+        values: '0.2x10'
+      - series: 'probe_http_duration_seconds{job="blackbox-http",instance="blackbox-exporter:9115",target="https://frontend.example.com",phase="connect"}'
+        values: '0.01x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FrontendSlowResponse
         exp_alerts: []

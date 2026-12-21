@@ -18,20 +18,23 @@ spec:
         description: Prometheus has been unable to scrape the backend for more than
           5 minutes.
     - alert: HighErrorRate
-      expr: "sum(rate(http_requests_total{status=~\"5..\"}[5m]))\n  /\nsum(rate(http_requests_total[5m]))\
-        \ > 0.05\n"
+      expr: "sum(rate(http_requests_total{job=\"backend\",status=~\"5..\"}[5m]))\
+        \ by (namespace)\n  /\nsum(rate(http_requests_total{job=\"backend\"}[5m]))\
+        \ by (namespace)\n> 0.05\n"
       for: 10m
       labels:
         severity: critical
+        namespace: "{{ $labels.namespace }}"
       annotations:
         summary: High HTTP 5xx error rate
         description: More than 5% of requests have returned 5xx over the last 10 minutes.
     - alert: HighRequestLatency
-      expr: "histogram_quantile(0.95,\n  sum(rate(http_request_duration_seconds_bucket[5m]))\
-        \ by (le)\n) > 1\n"
+      expr: "histogram_quantile(0.95,\n  sum(rate(http_request_duration_seconds_bucket{job=\"backend\"}[5m]))\
+        \ by (le, namespace)\n) > 1\n"
       for: 10m
       labels:
         severity: warning
+        namespace: "{{ $labels.namespace }}"
       annotations:
         summary: High request latency (p95 > 1s)
         description: The 95th percentile request latency has exceeded 1s for 10 minutes.
