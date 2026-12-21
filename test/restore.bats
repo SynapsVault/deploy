@@ -667,6 +667,16 @@ EOF
   [[ "$output" == *"--verify-grants"* ]]
 }
 
+@test "restore.sh --help prints complete header including verification options and exit codes" {
+  run "$REPO_ROOT/scripts/restore.sh" --help
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"RESTORE_MAX_UNCOMPRESSED_BYTES"* ]]
+  [[ "$output" == *"RESTORE_CRITICAL_TABLES"* ]]
+  [[ "$output" == *"RESTORE_AUDIT_REPORT"* ]]
+  [[ "$output" == *"6  pre-flight check failed"* ]]
+  [[ "$output" != *"set -euo pipefail"* ]]
+}
+
 @test "restore.sh rejects an unknown flag" {
   run "$REPO_ROOT/scripts/restore.sh" --not-a-flag
   [ "$status" -eq 1 ]
