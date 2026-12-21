@@ -324,14 +324,67 @@ jobs:
         run: |
           curl -sSfL "https://github.com/stackrox/kube-linter/releases/download/v${KUBE_LINTER_VERSION}/kube-linter-linux.tar.gz" \
             | tar -xz -C /usr/local/bin kube-linter
-      - name: Render kustomization
-        run: kubectl kustomize k8s/ > rendered.yaml
-      - name: Validate rendered manifests
-        run: kubeconform -strict -summary -ignore-missing-schemas rendered.yaml
-      - name: Lint rendered manifests (policy checks)
-        run: kube-linter lint rendered.yaml
+      - name: Render and validate all kustomization roots
+        run: |
+          set -euo pipefail
+          # Render the base and both overlays so overlay patches and
+          # ResourceQuota objects are covered by schema and policy checks.
+          for env in base staging production; do
+            case "${env}" in
+              base) root="k8s/" ;;
+              *) root="k8s/overlays/${env}/" ;;
+            esac
+            rendered="rendered-${env}.yaml"
+            echo "::group::Render ${env} (${root})"
+            kubectl kustomize "${root}" > "${rendered}"
+            echo "::endgroup::"
+            echo "::group::Schema check ${env}"
+            kubeconform -strict -summary -ignore-missing-schemas "${rendered}"
+            echo "::endgroup::"
+            echo "::group::Policy check ${env}"
+            kube-linter lint "${rendered}"
+            echo "::endgroup::"
+          done
       - name: Validate secret template
         run: kubeconform -strict -summary k8s/secrets.yaml
+      - name: Verify invalid overlay patch identifies its environment
+        run: |
+          set -euo pipefail
+          work_dir="$(mktemp -d)"
+          trap 'rm -rf "${work_dir}"' EXIT
+          # Copy the k8s tree so the fixture patch never touches the checkout.
+          cp -R k8s "${work_dir}/k8s"
+          # Introduce a patch that references a container that does not exist
+          # in the staging overlay, which kustomize must reject.
+          cat > "${work_dir}/k8s/overlays/staging/invalid-patch.yaml" <<'YAML'
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: does-not-exist
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: does-not-exist
+                    image: example.invalid/does-not-exist:latest
+          YAML
+          cat >> "${work_dir}/k8s/overlays/staging/kustomization.yaml" <<'YAML'
+          patches:
+            - path: invalid-patch.yaml
+          YAML
+          set +e
+          output="$(kubectl kustomize "${work_dir}/k8s/overlays/staging/" 2>&1)"
+          status=$?
+          set -e
+          echo "${output}"
+          if [ "${status}" -eq 0 ]; then
+            echo "::error::Invalid overlay patch was accepted"
+            exit 1
+          fi
+          if ! echo "${output}" | grep -qi 'staging'; then
+            echo "::error::Failure output did not identify the affected environment (staging)"
+            exit 1
+          fi
 
   monitoring:
     name: Validate monitoring config
@@ -475,29 +528,25 @@ jobs:
           writeFileSync('.env', Object.entries(env).map(([k,v]) => k+'='+v+'\n').join(''), {mode: 0o600});
           appendFileSync(process.env.GITHUB_ENV, 'ADMIN_API_KEY='+env.ADMIN_API_KEY+'\nBACKEND_URL='+env.BASE_URL+'\n');
           JS
+      - name: Verify disposable admin key is shared with the stack
+        # The key is generated per run, masked above, written to .env for the
+        # backend container and exported via GITHUB_ENV for the smoke client.
+        # Only presence is asserted here; the value is never printed.
+        run: |
+          if [ -z "${ADMIN_API_KEY:-}" ]; then
+            echo "::error::ADMIN_API_KEY was not exported for the smoke client"
+            exit 1
+          fi
+          if ! grep -q '^ADMIN_API_KEY=' .env; then
+            echo "::error::ADMIN_API_KEY missing from generated .env"
+            exit 1
+          fi
+          echo "Disposable admin key provisioned for backend and smoke client"
       - name: Check env (compose)
         run: node scripts/check-env.js --target compose --env-file .env
       - name: Set up verified PostgreSQL TLS for the isolated stack
         run: |
-          mkdir -p "$RUNNER_TEMP/pg-tls"
-          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=postgres' \
-            -addext 'subjectAltName=DNS:postgres' \
-            -keyout "$RUNNER_TEMP/pg-tls/server.key" -out "$RUNNER_TEMP/pg-tls/server.crt"
-          pg_uid=$(docker run --rm --entrypoint id postgres:19-alpine -u postgres)
-          sudo chown "$pg_uid" "$RUNNER_TEMP/pg-tls/server.key"
-          sudo chmod 600 "$RUNNER_TEMP/pg-tls/server.key"
-          cat > compose.ci.yaml <<'YAML'
-          services:
-            postgres:
-              volumes:
-                - ${RUNNER_TEMP}/pg-tls:/pg-tls:ro
-              command: [postgres, -c, ssl=on, -c, ssl_cert_file=/pg-tls/server.crt, -c, ssl_key_file=/pg-tls/server.key]
-            backend:
-              volumes:
-                - ${RUNNER_TEMP}/pg-tls/server.crt:/tmp/postgres.crt:ro
-              environment:
-                NODE_EXTRA_CA_CERTS: /tmp/postgres.crt
-          YAML
+          bash scripts/setup-pg-tls.sh --out-dir "$RUNNER_TEMP/pg-tls" --override compose.ci.yaml
           echo 'COMPOSE_FILE=docker-compose.yml:compose.ci.yaml' >> "$GITHUB_ENV"
       - name: Start stack and seed a catalog entry in the disposable database
         env:
@@ -507,10 +556,11 @@ jobs:
         run: |
           docker compose up -d --wait --wait-timeout 180
           docker compose exec -T backend node --input-type=module <<'JS'
-          import { contract, Networks, StrKey } from '@stellar/stellar-sdk';
+          import { contract, Networks } from '@stellar/stellar-sdk';
           import { randomBytes } from 'node:crypto';
           import postgres from 'postgres';
           import { stroopsToUsdc } from './dist/lib/stellarRegistry.js';
+          import { selectPaidResource } from './dist/lib/registryResourceSelector.js';
 
           // Read the deployed testnet ABI. The paywall independently checks this price.
           const registry = await contract.Client.from({
@@ -518,13 +568,27 @@ jobs:
             rpcUrl: process.env.SOROBAN_RPC_URL,
             networkPassphrase: Networks.TESTNET,
           });
-          const params = { start: 0, limit: 10, only_listed: true, tag: undefined };
           const inputs = registry.spec.getFunc('list').inputs().map(input => input.name().toString());
-          const args = Object.fromEntries(inputs.map(name => [name, params[name]]));
-          const page = (await registry.list(args)).result;
-          const entry = page.find(item => item.listed !== false && item.price > 0n &&
-            /^[a-zA-Z0-9_-]{1,128}$/.test(item.id) && StrKey.isValidEd25519PublicKey(item.creator));
-          if (!entry) throw new Error('No active paid testnet resource available for the smoke test');
+          const fetchPage = async ({ start, limit }) => {
+            const params = { start, limit, only_listed: true, tag: undefined };
+            const args = Object.fromEntries(inputs.map(name => [name, params[name]]));
+            return (await registry.list(args)).result;
+          };
+          const selection = await selectPaidResource(fetchPage);
+          if (selection.status === 'rpc-error') {
+            console.error(`::error::Registry RPC failure while searching for a paid resource: ${selection.error}`);
+            process.exit(1);
+          }
+          if (selection.status === 'exhausted') {
+            console.error(`::error::Registry exhausted after ${selection.pagesScanned} page(s) with no eligible paid resource`);
+            process.exit(1);
+          }
+          if (selection.status === 'repeated-page') {
+            console.error(`::error::Registry returned a repeated page at offset ${selection.start}; aborting search`);
+            process.exit(1);
+          }
+          const entry = selection.entry;
+          console.log(`Selected paid resource ${entry.id} from page ${selection.pagesScanned} (price ${entry.price} stroops)`);
           const sql = postgres(process.env.DATABASE_URL, {ssl: {rejectUnauthorized: true}, max: 1});
           try {
             await sql.begin(async tx => {
@@ -548,7 +612,12 @@ jobs:
         # fetched and its network/API base are verified against this deployment.
         env:
           SMOKE_FRONTEND_URL: ${{ vars.SMOKE_FRONTEND_URL }}
+          ADMIN_API_KEY: ${{ env.ADMIN_API_KEY }}
         run: |
+          if [ -z "${ADMIN_API_KEY:-}" ]; then
+            echo "::error::ADMIN_API_KEY is not set for the smoke client"
+            exit 1
+          fi
           args=(--report smoke-report.json)
           if [ -n "${SMOKE_FRONTEND_URL:-}" ]; then
             args+=(--frontend-url "${SMOKE_FRONTEND_URL}")
@@ -563,7 +632,13 @@ jobs:
           if-no-files-found: ignore
       - name: Dump logs on failure
         if: failure()
-        run: docker compose logs --no-color
+        run: |
+          # Redact the disposable admin key before publishing logs.
+          if [ -n "${ADMIN_API_KEY:-}" ]; then
+            docker compose logs --no-color | sed "s/${ADMIN_API_KEY}/[REDACTED]/g"
+          else
+            docker compose logs --no-color
+          fi
       - name: Tear down
         if: always()
         run: docker compose down -v

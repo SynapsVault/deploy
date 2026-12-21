@@ -51,7 +51,7 @@ test('collector captures pod status, events and migration job state safely', () 
             '  *"get pods -o wide"*) echo "backend-1 Running";;',
             '  *"get pods -o yaml"*) printf "kind: Secret\\ndata:\\n  token: abc\\n---\\nkind: Pod\\nname: backend-1\\n";;',
             '  *"get events"*) echo "Pulled image backend";;',
-            '  *"get job backend-migrate"*) echo "backend-migrate Complete";;',
+            '  *"get job -l app.kubernetes.io/name=backend-migrate"*) echo "backend-migrate-1a2b3c Complete";;',
             '  *"get deployments"*) echo "backend 1/1";;',
             'esac',
         ].join('\n') + '\n',
@@ -73,4 +73,35 @@ test('collector captures pod status, events and migration job state safely', () 
     assert.doesNotMatch(podYaml, /abc/);
     assert.match(podYaml, /name: backend-1/);
     assert.match(fs.readFileSync(path.join(out, 'summary.txt'), 'utf8'), /synapsvault-production/);
+    assert.match(fs.readFileSync(path.join(out, 'migration_job.txt'), 'utf8'), /backend-migrate-1a2b3c Complete/);
+});
+
+test('collector reports migration job state for per-release job names', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'diag-'));
+    const bin = path.join(dir, 'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(
+        path.join(bin, 'kubectl'),
+        [
+            '#!/usr/bin/env bash',
+            'case "$*" in',
+            '  *"get pods -o wide"*) echo "backend-1 Running";;',
+            '  *"get pods -o yaml"*) echo "kind: Pod";;',
+            '  *"get events"*) echo "Scheduled";;',
+            '  *"get job -l app.kubernetes.io/name=backend-migrate"*) echo "backend-migrate-9f8e7d Failed";;',
+            '  *"get deployments"*) echo "backend 0/1";;',
+            'esac',
+        ].join('\n') + '\n',
+    );
+    fs.chmodSync(path.join(bin, 'kubectl'), 0o755);
+
+    const out = path.join(dir, 'out');
+    const result = spawnSync('bash', [path.join(repo, 'scripts/collect-diagnostics.sh'), 'synapsvault-production', out], {
+        cwd: repo,
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+        encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+    const migrationJob = fs.readFileSync(path.join(out, 'migration_job.txt'), 'utf8');
+    assert.match(migrationJob, /backend-migrate-9f8e7d Failed/);
 });

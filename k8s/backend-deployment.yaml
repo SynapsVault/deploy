@@ -15,10 +15,13 @@ spec:
         app: backend
       annotations:
         # #163: Roll pods when backend-config changes so envFrom updates take
-        # effect without an image change. The deploy-k8s workflow patches this
-        # annotation to the SHA-256 of k8s/configmap.yaml before applying, so
-        # any change to a runtime config value produces a new pod template and
-        # triggers a rollout while keeping selectors immutable.
+        # effect without an image change. The deploy-k8s workflow stamps this
+        # annotation with the SHA-256 of k8s/configmap.yaml into the rendered
+        # manifest before validation and applies that single manifest, so any
+        # change to a runtime config value produces a new pod template and
+        # triggers a rollout while keeping selectors immutable. The value below
+        # is only a placeholder for local rendering; the workflow always
+        # overwrites it before apply.
         checksum/backend-config: "0000000000000000000000000000000000000000000000000000000000000000"
     spec:
       serviceAccountName: backend
