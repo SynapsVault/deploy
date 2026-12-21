@@ -15,6 +15,14 @@ spec:
       labels:
         app: frontend
         app.kubernetes.io/name: frontend
+      annotations:
+        # Ties the pod template to the frontend-config ConfigMap contents so
+        # editing APP_* values triggers a rollout (issue #370). The deploy
+        # workflow / kustomization patches this with the SHA-256 of the
+        # rendered frontend-config ConfigMap, mirroring the backend's
+        # checksum/backend-config pattern. Override at deploy time; the
+        # placeholder below keeps the manifest valid standalone.
+        checksum/frontend-config: "placeholder"
     spec:
       serviceAccountName: frontend
       automountServiceAccountToken: false

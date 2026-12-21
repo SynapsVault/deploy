@@ -14,7 +14,14 @@ patches:
         value: synapsvault-production
   - target:
       kind: NetworkPolicy
-      name: allow-ingress-controller
+      name: backend-ingress
+    patch: |-
+      - op: replace
+        path: /spec/ingress/0/from/0/namespaceSelector/matchLabels/kubernetes.io~1metadata.name
+        value: ingress-nginx-production
+  - target:
+      kind: NetworkPolicy
+      name: frontend-ingress
     patch: |-
       - op: replace
         path: /spec/ingress/0/from/0/namespaceSelector/matchLabels/kubernetes.io~1metadata.name
