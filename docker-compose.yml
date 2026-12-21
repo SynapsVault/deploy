@@ -11,8 +11,17 @@
 #   cp .env.example .env
 #   docker compose up --build
 #
-# Preserve the existing volume path explicitly across Postgres image changes.
-# Existing clusters still require a proper major-version upgrade.
+# Postgres runs postgres:19-alpine, whose default data directory is
+# /var/lib/postgresql/19/docker (PGDATA). The named volume below is mounted at
+# /var/lib/postgresql so the cluster lives under the versioned directory.
+#
+# Preserving data across container replacement:
+#   - Recreate the container without deleting named volumes:
+#       docker compose up -d --force-recreate postgres
+#     (never pass `-v` / `down -v`, which removes postgres_data).
+#   - Existing clusters created with the old /var/lib/postgresql/data mount
+#     still require a proper major-version upgrade (pg_dump/pg_restore or
+#     pg_upgrade) before switching to the new layout.
 #
 # The monitoring stack (postgres-exporter, prometheus, alertmanager, grafana)
 # is optional and gated behind the `monitoring` profile. Start it with:
@@ -25,14 +34,14 @@ services:
     container_name: app_postgres
     restart: unless-stopped
     environment:
-      PGDATA: /var/lib/postgresql/data
+      PGDATA: /var/lib/postgresql/19/docker
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       POSTGRES_DB: ${POSTGRES_DB:-app}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-app}"]
       interval: 10s
@@ -219,31 +228,4 @@ services:
       # above keep dashboard history and logs within that budget.
       - grafana_data:/var/lib/grafana
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
-      - ./monitoring/grafana-dashboard.json:/var/lib/grafana/dashboards/backend-overview.json:ro
-    ports:
-      - "${GRAFANA_PORT:-3001}:3000"
-    depends_on:
-      prometheus:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/api/health || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 20s
-    networks:
-      - app_network
-
-# Monitoring volume disk budgets (see monitoring/README.md for sizing):
-#   prometheus_data    ~5 GiB  (TSDB capped at 4 GiB via --storage.tsdb.retention.size)
-#   alertmanager_data  ~1 GiB  (notification log trimmed via --data.retention)
-#   grafana_data       ~1 GiB  (dashboard versions / logs trimmed via GF_* env)
-volumes:
-  postgres_data:
-  prometheus_data:
-  alertmanager_data:
-  grafana_data:
-
-networks:
-  app_network:
-    driver: bridge
+      - 
