@@ -44,6 +44,10 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
+# Remove any stale dist output copied from the build context so the entrypoint
+# check below can only pass when this build actually emits dist/index.js.
+RUN rm -rf dist
+
 # npm links the local registry package, so build its entrypoint before the API.
 RUN npm run build && test -f dist/index.js
 
@@ -51,6 +55,19 @@ RUN npm run build && test -f dist/index.js
 # Run the SQL journal with the locked Drizzle runtime and postgres-js.
 # Generating migrations needs the compiler. Applying them only needs the driver.
 FROM node:${NODE_VERSION}-alpine AS migrate
+
+# OCI image labels
+ARG OCI_IMAGE_SOURCE
+ARG OCI_IMAGE_REVISION
+ARG OCI_IMAGE_CREATED
+ARG OCI_IMAGE_VERSION
+LABEL org.opencontainers.image.source="${OCI_IMAGE_SOURCE}" \
+      org.opencontainers.image.revision="${OCI_IMAGE_REVISION}" \
+      org.opencontainers.image.created="${OCI_IMAGE_CREATED}" \
+      org.opencontainers.image.version="${OCI_IMAGE_VERSION}" \
+      org.opencontainers.image.title="SynapsVault Backend Migrations" \
+      org.opencontainers.image.description="One-shot Drizzle migration runner for SynapsVault"
+
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=prod-deps /app/node_modules/postgres ./node_modules/postgres

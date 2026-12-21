@@ -11,7 +11,11 @@ resources:
   - limitrange.yaml
   - configmap.yaml
   - backend-serviceaccount.yaml
-  - backend-migrate-job.yaml
+  # backend-migrate-job.yaml is intentionally NOT listed: the migration Job is
+  # created per release by .github/workflows/deploy-k8s.yml with a unique,
+  # release-scoped name (backend-migrate-<run-id>-<attempt>) so a new release
+  # never collides with an immutable Job template or reuses a completed Job
+  # from a previous release. The file remains as a reference template only.
   - backend-deployment.yaml
   - backend-service.yaml
   - frontend-serviceaccount.yaml

@@ -1,8 +1,5 @@
-node_modules/
+node_modules
+dist
+build
+coverage
 package-lock.json
-coverage/
-backups/
-target/
-rendered.yaml
-contract-ids.env*
-deployment-record-*.json

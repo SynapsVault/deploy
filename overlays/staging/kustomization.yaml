@@ -12,3 +12,9 @@ patches:
       - op: replace
         path: /metadata/name
         value: synapsvault-staging
+      - op: replace
+        path: /metadata/labels/environment
+        value: staging
+      - op: replace
+        path: /metadata/annotations/description
+        value: Staging namespace for SynapsVault

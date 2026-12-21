@@ -486,6 +486,91 @@ assert 's3://bucket/backups' in rendered, rendered
   assert.equal(result.status, 0, result.error?.message || result.stderr);
 });
 
+test('backup fixtures validate full, skipped and tampered archives against their manifests', () => {
+  const result = spawnSync(
+    'python3',
+    [
+      '-c',
+      `
+import hashlib, importlib.util, io, json, os, tarfile, tempfile
+spec = importlib.util.spec_from_file_location('validator', 'scripts/validate-archive.py')
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+def build_archive(directory, components, tamper=None):
+    payloads = {
+        'database': b'database-dump',
+        'contracts': b'contracts-bundle',
+    }
+    included = [name for name in ('database', 'contracts') if name in components]
+    files = {
+        'database': 'database.sql.gz',
+        'contracts': 'contracts.tar.gz',
+    }
+    archive_path = os.path.join(directory, 'backup.tar.gz')
+    with tarfile.open(archive_path, mode='w:gz') as bundle:
+        for name in included:
+            data = payloads[name]
+            if tamper == name:
+                data = data + b'-tampered'
+            member = tarfile.TarInfo(files[name])
+            member.type = tarfile.REGTYPE
+            member.mode = 0o644
+            member.size = len(data)
+            bundle.addfile(member, io.BytesIO(data))
+    with open(archive_path, 'rb') as handle:
+        archive_bytes = handle.read()
+    manifest = {
+        'schemaVersion': 1,
+        'name': 'fixture', 'timestamp': '2026-01-01T00:00:00Z',
+        'sizeBytes': len(archive_bytes), 'artifacts': ['backup.tar.gz'],
+        'checksum': {'algorithm': 'sha256', 'value': sha256(archive_bytes)},
+        'source': 'fixture', 'encryption': 'age', 'storage': 'local',
+        'postgresServerVersion': '16.3',
+        'pgDumpVersion': '16.3',
+        'componentChecksums': {
+            files[name]: sha256(payloads[name]) for name in included
+        },
+    }
+    return archive_path, manifest
+
+def expect_valid(archive_path, manifest):
+    module.validate_manifest(manifest)
+    module.validate(archive_path, manifest=manifest)
+
+def expect_invalid(archive_path, manifest):
+    try:
+        module.validate_manifest(manifest)
+        module.validate(archive_path, manifest=manifest)
+    except ValueError:
+        return
+    raise AssertionError('invalid backup fixture was accepted: %r' % (manifest,))
+
+with tempfile.TemporaryDirectory() as tmp:
+    # Full backup remains valid.
+    archive_path, manifest = build_archive(tmp, ['database', 'contracts'])
+    expect_valid(archive_path, manifest)
+
+    # Skipping either component is rejected before upload.
+    for components in (['database'], ['contracts'], []):
+        archive_path, manifest = build_archive(tmp, components)
+        expect_invalid(archive_path, manifest)
+
+    # A tampered included component fails checksum verification.
+    archive_path, manifest = build_archive(tmp, ['database', 'contracts'], tamper='database')
+    expect_invalid(archive_path, manifest)
+    archive_path, manifest = build_archive(tmp, ['database', 'contracts'], tamper='contracts')
+    expect_invalid(archive_path, manifest)
+`,
+    ],
+    { cwd: path.resolve(__dirname, '..'), encoding: 'utf8' }
+  );
+  assert.equal(result.status, 0, result.error?.message || result.stderr);
+});
+
 test('manifest validation rejects malformed component checksums', () => {
   const result = spawnSync(
     'python3',
