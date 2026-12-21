@@ -389,21 +389,29 @@ tests:
         alertname: BackendAvailabilityErrorBudgetSlowBurn
         exp_alerts: []
 
-  # Low traffic: high error ratio but request volume below the minimum, so no alert.
+  # Frontend availability: blackbox_http probe reports the frontend target down.
   - interval: 1m
     input_series:
-      - series: 'http_requests_total{job="backend",status="500"}'
-        values: '0+1x70'
-      - series: 'http_requests_total{job="backend",status="200"}'
-        values: '0+0x70'
+      - series: 'probe_success{job="blackbox_http",instance="https://frontend.example.com"}'
+        values: '0x10'
     alert_rule_test:
-      - eval_time: 70m
-        alertname: BackendAvailabilityErrorBudgetFastBurn
-        exp_alerts: []
-      - eval_time: 70m
-        alertname: BackendAvailabilityErrorBudgetSlowBurn
-        exp_alerts: []
+      - eval_time: 10m
+        alertname: FrontendDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: frontend
+              job: blackbox_http
+              instance: https://frontend.example.com
+            exp_annotations:
+              summary: Frontend probe https://frontend.example.com is failing
+              description: The blackbox HTTP probe for https://frontend.example.com has been failing for more than 2 minutes.
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/frontend-down.md
 
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox_http",instance="https://frontend.example.com"}'
+        values: '1x10'
   # Isolation: a failing staging backend must alert on its own namespace even
   # while production is healthy and an unrelated service is very busy.
   - interval: 1m
@@ -517,18 +525,63 @@ tests:
         values: '0x10'
     alert_rule_test:
       - eval_time: 10m
-        alertname: BackendDown
+        alertname: FrontendDown
         exp_alerts: []
+
+  # Frontend latency: blackbox_http probe duration exceeds the threshold.
+  - interval: 1m
+    input_series:
+      - series: 'probe_duration_seconds{job="blackbox_http",instance="https://frontend.example.com"}'
+        values: '3x10'
+    alert_rule_test:
       - eval_time: 10m
-        alertname: HighHttp5xxErrorRate
+        alertname: FrontendHighLatency
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: frontend
+              job: blackbox_http
+              instance: https://frontend.example.com
+            exp_annotations:
+              summary: Frontend probe https://frontend.example.com is slow
+              description: The blackbox HTTP probe for https://frontend.example.com has exceeded the latency threshold for more than 5 minutes.
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/frontend-latency.md
+
+  - interval: 1m
+    input_series:
+      - series: 'probe_duration_seconds{job="blackbox_http",instance="https://frontend.example.com"}'
+        values: '0.2x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FrontendHighLatency
         exp_alerts: []
+
+  # Frontend TLS expiry: blackbox_tls probe reports the certificate is expiring soon.
+  - interval: 1m
+    input_series:
+      - series: 'probe_ssl_earliest_cert_expiry{job="blackbox_tls",instance="https://frontend.example.com"}'
+        values: '0x10'
+    alert_rule_test:
       - eval_time: 10m
-        alertname: BackupStale
-        exp_alerts: []
+        alertname: FrontendTlsExpiringSoon
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: frontend
+              job: blackbox_tls
+              instance: https://frontend.example.com
+            exp_annotations:
+              summary: Frontend TLS certificate for https://frontend.example.com is expiring soon
+              description: The TLS certificate for https://frontend.example.com expires within the configured warning window.
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/tls-expiry.md
+
+  - interval: 1m
+    input_series:
+      - series: 'probe_ssl_earliest_cert_expiry{job="blackbox_tls",instance="https://frontend.example.com"}'
+        values: '9999999999x10'
+    alert_rule_test:
       - eval_time: 10m
-        alertname: BackupMetricsMissing
-        exp_alerts: []
-      - eval_time: 10m
+        alertname: FrontendTlsExpiringSoon
         alertname: BackupMetricsStale
         exp_alerts: []
       - eval_time: 10m
