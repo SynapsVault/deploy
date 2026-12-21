@@ -88,6 +88,8 @@
     "values": "0+60x10"
   },
   {
+    "series": "synthetic_drill_active{drill=\"true\"}",
+    "values": "0+60x10"
     "series": "up{job=\"blackbox-http\",instance=\"blackbox-exporter:9115\"}",
     "values": "1+60x10"
   },

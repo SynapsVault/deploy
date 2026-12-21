@@ -4,9 +4,11 @@ global:
   scrape_timeout: 10s
   external_labels:
     monitor: 'synapsvault-monitor'
-    # Defaults to 'local' for docker-compose; production deployments set
-    # PROMETHEUS_ENVIRONMENT=production (Prometheus expands ${VAR} here).
-    environment: '${PROMETHEUS_ENVIRONMENT:-local}'
+    # Rendered by the Prometheus entrypoint (monitoring/render-config.sh) from
+    # the PROMETHEUS_ENVIRONMENT variable; defaults to 'local' when unset.
+    # Prometheus itself does not expand shell-style ${VAR:-default} syntax in
+    # YAML, so the placeholder below is substituted before startup.
+    environment: '__PROMETHEUS_ENVIRONMENT__'
 
 alerting:
   alertmanagers:
@@ -38,6 +40,12 @@ scrape_configs:
   # environment) to correlate incidents with releases. The environment label
   # is also attached here as a scrape-time label so the panel can show the
   # deployed version per environment even if the app omits it.
+  #
+  # This is a static target, so Kubernetes service discovery metadata
+  # (__meta_kubernetes_*) is never populated here. The release revision is
+  # therefore taken from the synapsvault_build_info metric itself, plus an
+  # optional explicit `version` label rendered from BACKEND_VERSION (empty by
+  # default, in which case the label is omitted).
   - job_name: 'backend'
     metrics_path: '/metrics'
     scheme: 'http'
@@ -46,17 +54,23 @@ scrape_configs:
         labels:
           service: 'synapsvault-backend'
           tier: 'application'
-          environment: '${PROMETHEUS_ENVIRONMENT:-local}'
+          environment: '__PROMETHEUS_ENVIRONMENT__'
+          version: '__BACKEND_VERSION__'
     relabel_configs:
       - source_labels: [__address__]
         target_label: instance
         regex: '([^:]+)(?::\d+)?'
         replacement: '${1}'
-      # Keep the release revision visible on every backend series so the
-      # dashboard can join service health with the deployed version.
-      - source_labels: [__meta_kubernetes_pod_label_version]
+      # Drop the optional release label when no revision was configured so
+      # series are not tagged with an empty version.
+      - source_labels: [version]
         target_label: version
-        regex: '(.+)'
+        regex: '.+'
+        action: keep
+      - source_labels: [version]
+        target_label: version
+        regex: ''
+        action: labeldrop
 
   - job_name: 'database'
     scrape_interval: 30s
@@ -122,18 +136,38 @@ scrape_configs:
   #         service: 'kube-state-metrics'
   #         tier: 'infrastructure'
 
-  # Synthetic alert-delivery drill source. The drill procedure toggles the
-  # `synthetic_drill_active` metric (value 1) here to exercise the full
-  # Prometheus -> Alertmanager -> receiver pipeline without modifying any real
-  # alert thresholds. The synthetic rule requires the drill label.
+  # Synthetic alert-delivery drill source. This job is OPT-IN: by default the
+  # rendered target list is empty, so Prometheus creates no drill target and
+  # SyntheticDrillAlert can never fire. Activation is driven by the
+  # DRILL_TARGETS variable (see monitoring/render-config.sh); when set, the
+  # job scrapes a real metric source (e.g. the Prometheus self endpoint or the
+  # backend /metrics) and only then attaches the `drill: 'true'` label that
+  # alert-rules.yml requires.
+  #
+  # Activation / reset procedure:
+  #   1. Set DRILL_TARGETS (e.g. 'localhost:9090') and restart Prometheus.
+  #   2. Confirm the target is UP and the drill label is present.
+  #   3. Reset: unset DRILL_TARGETS, restart Prometheus, and verify the job
+  #      has no targets and SyntheticDrillAlert resolves.
   - job_name: 'drill'
     scrape_interval: 15s
     static_configs:
-      - targets: ['drill-exporter:9101']
+      - targets: ['__DRILL_TARGETS__']
         labels:
           service: 'synthetic-drill'
           tier: 'monitoring'
-          drill: 'true'
+    relabel_configs:
+      # Only label series as drill traffic when an explicit target was
+      # configured; the empty placeholder target is dropped entirely.
+      - source_labels: [__address__]
+        target_label: __tmp_drill_active
+        regex: '__DRILL_TARGETS__'
+        replacement: ''
+      - source_labels: [__tmp_drill_active]
+        regex: ''
+        action: drop
+      - target_label: drill
+        replacement: 'true'
 
   # Backup metrics (soroban_backup_*) are written by scripts/backup.sh to a
   # node_exporter textfile collector. Uncomment when backups run on a host with
