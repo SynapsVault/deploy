@@ -5,6 +5,9 @@ metadata:
   labels:
     app.kubernetes.io/name: backend
     app.kubernetes.io/component: config
+# NOTE: The deploy workflow (.github/workflows/deploy-k8s.yml) requires exactly
+# one nonempty `data` mapping for this ConfigMap before computing its checksum.
+# Missing, empty, or duplicate `data` mappings must fail fast.
 data:
   # Non-secret backend configuration. Names match what the backend reads
   # (see .env.example and docs/ENVIRONMENT-VARIABLES.md).

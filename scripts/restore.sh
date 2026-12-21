@@ -98,7 +98,7 @@ die() {
 }
 
 usage() {
-  sed -n '2,56p' "$0" | sed 's/^# \{0,1\}//'
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
 }
 
 # Read a scalar field or a dotted component checksum key from the JSON manifest.

@@ -124,6 +124,28 @@ test('exits non-zero when one of several accounts fails', () => {
   assert.match(stderr, /1 of 2 account\(s\) could not be funded/);
 });
 
+test('continues funding after a response body read fails', () => {
+  const keys = [Keypair.random().publicKey(), Keypair.random().publicKey()];
+  const { status, stdout, stderr, requested } = runScript(keys, [
+    { status: 200, textError: 'socket hang up' },
+    FUNDED,
+  ]);
+
+  assert.equal(status, 1);
+  assert.equal(requested.length, 2);
+  for (const key of keys) {
+    assert.ok(
+      requested.some((url) => url.includes(`addr=${key}`)),
+      `requested ${key}`
+    );
+  }
+  assert.match(stderr, /❌ Failed/);
+  assert.match(stderr, /socket hang up/);
+  assert.match(stdout, /✅ Funded/);
+  assert.match(stdout, /tx: abc123tx/);
+  assert.match(stderr, /1 of 2 account\(s\) could not be funded/);
+});
+
 test('rejects invalid keys before contacting Friendbot', () => {
   const { status, stderr, requested } = runScript(
     [Keypair.random().publicKey(), 'not-a-key', CONTRACT_ID],
