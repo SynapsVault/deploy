@@ -418,6 +418,135 @@ test('06-smoke-test.js fails cross-origin redirect without forwarding X-Admin-Ke
   }
 });
 
+// ---------------------------------------------------------------------------
+// Registry resource selector helper (scripts/lib/registry-resource-selector.cjs)
+// ---------------------------------------------------------------------------
+
+const SELECTOR_PATH = path.join(ROOT, 'scripts', 'lib', 'registry-resource-selector.cjs');
+
+function loadSelector() {
+  assert.ok(
+    fs.existsSync(SELECTOR_PATH),
+    `expected registry resource selector helper at ${SELECTOR_PATH}`
+  );
+  return require(SELECTOR_PATH);
+}
+
+function makeResource(id, overrides = {}) {
+  return {
+    id,
+    name: `Resource ${id}`,
+    price: '1000000',
+    creator: Keypair.random().publicKey(),
+    ...overrides,
+  };
+}
+
+function makeListResponse(resources) {
+  return { ok: true, status: 200, json: async () => ({ resources }) };
+}
+
+test('registry selector finds a valid resource on page two', async () => {
+  const { selectRegistryResource } = loadSelector();
+  const pageOne = [
+    makeResource('res-1', { price: '0' }),
+    makeResource('res-2', { creator: '' }),
+    makeResource('res-3', { price: null }),
+  ];
+  const pageTwo = [makeResource('res-4')];
+
+  const calls = [];
+  const listResources = async ({ start, limit }) => {
+    calls.push({ start, limit });
+    return makeListResponse(start === 0 ? pageOne : pageTwo);
+  };
+
+  const outcome = await selectRegistryResource({ listResources, pageSize: 3, maxRequests: 5 });
+
+  assert.equal(outcome.status, 'found');
+  assert.equal(outcome.resource.id, 'res-4');
+  assert.equal(outcome.requests, 2);
+  assert.deepEqual(calls, [
+    { start: 0, limit: 3 },
+    { start: 3, limit: 3 },
+  ]);
+});
+
+test('registry selector reports an exhausted search for an empty registry', async () => {
+  const { selectRegistryResource } = loadSelector();
+
+  const calls = [];
+  const listResources = async ({ start, limit }) => {
+    calls.push({ start, limit });
+    return makeListResponse([]);
+  };
+
+  const outcome = await selectRegistryResource({ listResources, pageSize: 10, maxRequests: 5 });
+
+  assert.equal(outcome.status, 'exhausted');
+  assert.equal(outcome.resource, undefined);
+  assert.equal(outcome.requests, 1);
+  assert.equal(calls.length, 1);
+});
+
+test('registry selector stops on repeated pages', async () => {
+  const { selectRegistryResource } = loadSelector();
+  const page = [makeResource('res-1', { price: '0' })];
+
+  const calls = [];
+  const listResources = async ({ start, limit }) => {
+    calls.push({ start, limit });
+    return makeListResponse(page);
+  };
+
+  const outcome = await selectRegistryResource({ listResources, pageSize: 1, maxRequests: 5 });
+
+  assert.equal(outcome.status, 'repeated');
+  assert.equal(outcome.resource, undefined);
+  assert.equal(outcome.requests, 2);
+  assert.equal(calls.length, 2);
+});
+
+test('registry selector distinguishes an RPC error from an exhausted search', async () => {
+  const { selectRegistryResource } = loadSelector();
+
+  const listResources = async () => ({
+    ok: false,
+    status: 500,
+    json: async () => ({ error: 'rpc unavailable' }),
+  });
+
+  const outcome = await selectRegistryResource({ listResources, pageSize: 10, maxRequests: 5 });
+
+  assert.equal(outcome.status, 'error');
+  assert.equal(outcome.resource, undefined);
+  assert.match(String(outcome.error), /500|rpc unavailable/i);
+});
+
+test('registry selector stops at the documented request limit', async () => {
+  const { selectRegistryResource, DEFAULT_MAX_REQUESTS } = loadSelector();
+  assert.equal(typeof DEFAULT_MAX_REQUESTS, 'number');
+  assert.ok(DEFAULT_MAX_REQUESTS > 0);
+
+  let pageIndex = 0;
+  const calls = [];
+  const listResources = async ({ start, limit }) => {
+    calls.push({ start, limit });
+    pageIndex += 1;
+    // Every page is ineligible and unique, so only the request limit can stop the search.
+    return makeListResponse([makeResource(`res-${pageIndex}`, { price: '0' })]);
+  };
+
+  const outcome = await selectRegistryResource({
+    listResources,
+    pageSize: 1,
+    maxRequests: 3,
+  });
+
+  assert.equal(outcome.status, 'limit');
+  assert.equal(outcome.resource, undefined);
+  assert.equal(outcome.requests, 3);
+  assert.equal(calls.length, 3);
 test('06-smoke-test.js --frontend-url rejects a case-only network difference', () => {
   const configJs = `window.APP_CONFIG = ${JSON.stringify({
     network: 'TESTNET',

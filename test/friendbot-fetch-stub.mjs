@@ -6,6 +6,7 @@
 //   { "status": 400, "json": {...} }   -> error response with a JSON body
 //   { "status": 502, "text": "..." }   -> response with a non-JSON body
 //   { "throw": "message" }             -> fetch rejects
+//   { "status": 200, "bodyThrow": "message" } -> headers arrive, body read rejects
 // An array answers the calls in order (the last entry repeats).
 //
 // Every requested URL is appended to the file named by FRIENDBOT_STUB_LOG,
@@ -28,11 +29,23 @@ globalThis.fetch = async (url) => {
   if (scenario.throw) throw new Error(scenario.throw);
 
   const body = scenario.json ? JSON.stringify(scenario.json) : (scenario.text ?? '');
-  return new globalThis.Response([204, 205, 304].includes(scenario.status) ? null : body, {
+  const response = new globalThis.Response([204, 205, 304].includes(scenario.status) ? null : body, {
     status: scenario.status,
     headers: {
       'content-type': scenario.json ? 'application/json' : 'text/plain',
       ...scenario.headers,
     },
   });
+
+  if (scenario.bodyThrow) {
+    const message = scenario.bodyThrow;
+    response.text = async () => {
+      throw new Error(message);
+    };
+    response.json = async () => {
+      throw new Error(message);
+    };
+  }
+
+  return response;
 };
