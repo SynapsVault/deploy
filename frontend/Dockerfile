@@ -81,6 +81,10 @@ RUN printf '%s\n' \
     '    location = /healthz { access_log off; add_header Cache-Control "no-store"; default_type text/plain; return 200 "ok\n"; }' \
     '    location = /config.js { alias /tmp/config.js; add_header Cache-Control "no-store"; }' \
     '    # Hashed build assets are content-addressed and safe to cache immutably.' \
+    '    location /assets/ { try_files $uri =404; add_header Cache-Control "public, max-age=31536000, immutable" always; }' \
+    '    # Stable public filenames (e.g. /favicon.ico, /logo.svg) are not fingerprinted,' \
+    '    # so they must revalidate instead of being cached immutably for a year.' \
+    '    location ~* \.(?:js|css|map|png|jpg|jpeg|gif|svg|webp|ico|woff2?|ttf|eot|wasm|webmanifest)$ { try_files $uri =404; add_header Cache-Control "no-cache, must-revalidate" always; }' \
     '    # Only successful responses get the long-lived header; 404s must not be cached.' \
     '    location /assets/ { try_files $uri =404; add_header Cache-Control "public, max-age=31536000, immutable"; }' \
     '    location ~* \.(?:js|css|map|png|jpg|jpeg|gif|svg|webp|ico|woff2?|ttf|eot)$ { try_files $uri =404; add_header Cache-Control "public, max-age=31536000, immutable"; }' \
@@ -113,8 +117,15 @@ RUN printf '%s\n' \
     '  fail "APP_API_URL must be set"' \
     'fi' \
     'case "$APP_API_URL" in' \
+    '  //*) fail "APP_API_URL must be a relative path with a single leading / or an http(s) URL" ;;' \
     '  /*) ;;' \
-    '  http://*|https://*) ;;' \
+    '  http://*|https://*)' \
+    '    host=${APP_API_URL#*://}' \
+    '    host=${host%%/*}' \
+    '    if [ -z "$host" ]; then' \
+    '      fail "APP_API_URL absolute URL must include a host"' \
+    '    fi' \
+    '    ;;' \
     '  *) fail "APP_API_URL must be a relative path starting with / or an http(s) URL" ;;' \
     'esac' \
     'if [ -z "${APP_NETWORK:-}" ]; then' \
@@ -124,7 +135,23 @@ RUN printf '%s\n' \
     '  testnet|mainnet|futurenet) ;;' \
     '  *) fail "APP_NETWORK must be one of: testnet, mainnet, futurenet" ;;' \
     'esac' \
-    'jq -n --arg apiUrl "$APP_API_URL" --arg network "$APP_NETWORK" --arg sentryDsn "${APP_SENTRY_DSN:-}" "{apiUrl: \$apiUrl, network: \$network, sentryDsn: \$sentryDsn}" | sed "1s/^/window.__APP_CONFIG__ = /; \$s/\$/;/" > /tmp/config.js' \
+    'tmp_config=$(mktemp /tmp/config.js.XXXXXX) || fail "unable to create temporary config file"' \
+    'trap '\''rm -f "$tmp_config"'\'' EXIT' \
+    'if ! jq -n --arg apiUrl "$APP_API_URL" --arg network "$APP_NETWORK" --arg sentryDsn "${APP_SENTRY_DSN:-}" "{apiUrl: \$apiUrl, network: \$network, sentryDsn: \$sentryDsn}" > "$tmp_config"; then' \
+    '  fail "failed to serialize runtime configuration"' \
+    'fi' \
+    'if [ ! -s "$tmp_config" ]; then' \
+    '  fail "runtime configuration serialization produced empty output"' \
+    'fi' \
+    'if ! sed "1s/^/window.__APP_CONFIG__ = /; \$s/\$/;/" "$tmp_config" > "$tmp_config.js"; then' \
+    '  fail "failed to format runtime configuration"' \
+    'fi' \
+    'if [ ! -s "$tmp_config.js" ]; then' \
+    '  fail "runtime configuration formatting produced empty output"' \
+    'fi' \
+    'mv "$tmp_config.js" /tmp/config.js || fail "failed to publish runtime configuration"' \
+    'trap - EXIT' \
+    'rm -f "$tmp_config"' \
     > /docker-entrypoint.d/40-generate-config.sh \
     && chmod +x /docker-entrypoint.d/40-generate-config.sh
 
