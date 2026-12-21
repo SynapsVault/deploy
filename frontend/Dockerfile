@@ -114,8 +114,15 @@ RUN printf '%s\n' \
     '  fail "APP_API_URL must be set"' \
     'fi' \
     'case "$APP_API_URL" in' \
+    '  //*) fail "APP_API_URL must be a relative path with a single leading / or an http(s) URL" ;;' \
     '  /*) ;;' \
-    '  http://*|https://*) ;;' \
+    '  http://*|https://*)' \
+    '    host=${APP_API_URL#*://}' \
+    '    host=${host%%/*}' \
+    '    if [ -z "$host" ]; then' \
+    '      fail "APP_API_URL absolute URL must include a host"' \
+    '    fi' \
+    '    ;;' \
     '  *) fail "APP_API_URL must be a relative path starting with / or an http(s) URL" ;;' \
     'esac' \
     'if [ -z "${APP_NETWORK:-}" ]; then' \
