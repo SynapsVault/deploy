@@ -106,9 +106,14 @@ services:
         # directly on its published port.
         VITE_API_URL: ${VITE_API_URL:-http://localhost:3000}
         VITE_NETWORK: ${VITE_STELLAR_NETWORK:-testnet}
+        # Optional public Sentry DSN for the browser bundle. Unset by default
+        # (empty string) so local runs do not report to Sentry.
+        VITE_SENTRY_DSN: ${VITE_SENTRY_DSN:-}
     environment:
       APP_API_URL: ${VITE_API_URL:-http://localhost:3000}
       APP_NETWORK: ${VITE_STELLAR_NETWORK:-testnet}
+      # Optional public Sentry DSN for the frontend runtime. Unset by default.
+      APP_SENTRY_DSN: ${APP_SENTRY_DSN:-}
     container_name: app_frontend
     restart: unless-stopped
     ports:
@@ -219,13 +224,4 @@ services:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
       GF_USERS_ALLOW_SIGN_UP: "false"
-      # Retention policy: keep only the 20 most recent dashboard versions and
-      # expire login/audit records after 30 days.
-      GF_DASHBOARD_VERSIONS_TO_KEEP: ${GRAFANA_DASHBOARD_VERSIONS_TO_KEEP:-20}
-      GF_DATABASE_LOGGING_QUOTA_DAYS: ${GRAFANA_LOGGING_QUOTA_DAYS:-30}
-    volumes:
-      # Disk budget: grafana_data is capped at ~1 GiB; the retention settings
-      # above keep dashboard history and logs within that budget.
-      - grafana_data:/var/lib/grafana
-      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
-      - 
+      # Retention policy: keep only the 
