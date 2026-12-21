@@ -5,7 +5,8 @@ import yaml
 
 path = sys.argv[1]
 with open(path) as source:
-    config = yaml.safe_load(source)
+    raw = source.read()
+config = yaml.safe_load(raw)
 assert set(config["route"]["group_by"]) == {"alertname", "severity"}
 assert config["inhibit_rules"]
 for rule in config["inhibit_rules"]:
@@ -24,3 +25,14 @@ for labels, receivers in [
     )
     actual = sorted(name.strip() for name in output.strip().split(","))
     assert actual == sorted(receivers), (labels, actual, receivers)
+
+# Fail if any drill receiver placeholder tokens were left unresolved during rendering.
+unresolved = [
+    token
+    for token in raw.split()
+    if token.startswith("ALERTMANAGER_DRILL_") or "${ALERTMANAGER_DRILL_" in token
+]
+assert not unresolved, f"Unresolved drill receiver placeholders: {unresolved}"
+
+# Validate the rendered config with amtool without sending notifications.
+subprocess.check_call(["amtool", "check-config", path])
