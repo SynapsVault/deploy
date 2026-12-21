@@ -25,6 +25,21 @@ groups:
 
   - name: frontend-availability
     rules:
+      # Fires when Prometheus cannot scrape the blackbox exporter itself. In
+      # that case probe_success disappears, so FrontendDown (which requires
+      # probe_success == 0) cannot fire. This alert distinguishes a broken
+      # exporter scrape from a failing frontend probe.
+      - alert: BlackboxExporterDown
+        expr: up{job="blackbox-http"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          team: frontend
+        annotations:
+          summary: "Blackbox exporter {{ $labels.instance }} is down"
+          description: "Prometheus has been unable to scrape the blackbox exporter target {{ $labels.instance }} (job {{ $labels.job }}) for more than 2 minutes. probe_success is unavailable, so FrontendDown cannot fire; this indicates the exporter scrape is failing rather than the frontend probe failing."
+          runbook_url: "https://docs.example.com/runbooks/frontend-down"
+
       - alert: FrontendDown
         expr: probe_success{job="blackbox-http"} == 0
         for: 2m
@@ -37,14 +52,14 @@ groups:
           runbook_url: "https://docs.example.com/runbooks/frontend-down"
 
       - alert: FrontendSlowResponse
-        expr: probe_http_duration_seconds{job="blackbox-http", phase="connect"} > 2
+        expr: probe_duration_seconds{job="blackbox-http"} > 2
         for: 10m
         labels:
           severity: warning
           team: frontend
         annotations:
           summary: "Frontend public URL {{ $labels.instance }} is slow"
-          description: "The blackbox HTTP probe connect phase against {{ $labels.instance }} has exceeded 2s for more than 10 minutes."
+          description: "The total blackbox HTTP probe duration against {{ $labels.instance }} has exceeded 2s for more than 10 minutes."
           runbook_url: "https://docs.example.com/runbooks/frontend-down"
 
   - name: certificate-expiry
@@ -77,7 +92,7 @@ groups:
     rules:
       - alert: PodCrashLooping
         expr: |
-          increase(kube_pod_container_status_restarts_total[15m]) > 3
+          increase(kube_pod_container_status_restarts_total{namespace=~"synapsvault|staging|production"}[15m]) > 3
         for: 5m
         labels:
           severity: critical
@@ -89,7 +104,7 @@ groups:
 
       - alert: PodRestartingFrequently
         expr: |
-          increase(kube_pod_container_status_restarts_total[1h]) > 5
+          increase(kube_pod_container_status_restarts_total{namespace=~"synapsvault|staging|production"}[1h]) > 5
         for: 10m
         labels:
           severity: warning
@@ -235,9 +250,20 @@ groups:
           description: "The postgres-exporter target {{ $labels.instance }} has been unreachable for more than 1 minute, so database health cannot be observed."
           runbook_url: "https://github.com/example/soroban-backend/blob/main/docs/runbooks/database-down.md"
 
+      - alert: DatabaseTargetMissing
+        expr: absent(up{job="database"})
+        for: 5m
+        labels:
+          severity: critical
+          team: backend
+        annotations:
+          summary: "No database targets are being scraped"
+          description: "Prometheus has not scraped any database targets for more than 5 minutes. The database exporter may be removed from service discovery, so database health cannot be observed."
+          runbook_url: "https://github.com/example/soroban-backend/blob/main/docs/runbooks/database-down.md"
+
       - alert: PostgresDatabaseSizeHigh
         expr: |
-          pg_database_size_bytes{job="postgres"} > 10 * 1024 * 1024 * 1024
+          pg_database_size_bytes{job="database"} > 10 * 1024 * 1024 * 1024
         for: 15m
         labels:
           severity: warning
@@ -249,7 +275,7 @@ groups:
 
       - alert: PostgresDatabaseSizeCritical
         expr: |
-          pg_database_size_bytes{job="postgres"} > 50 * 1024 * 1024 * 1024
+          pg_database_size_bytes{job="database"} > 50 * 1024 * 1024 * 1024
         for: 15m
         labels:
           severity: critical
@@ -290,35 +316,78 @@ groups:
       # backup process reporting a failure. BackupJobFailed requires
       # soroban_backup_success to be present with value 0, so a failed backup
       # and a missing metrics pipeline remain distinguishable.
+      #
+      # Backup telemetry expectations are explicit per deployment: the
+      # `backup_telemetry_expected` recording rule (see the
+      # backup-telemetry-expectation group below) is only present where the
+      # backup scrape job is enabled. Local Compose stacks, where the backup
+      # scrape job is commented out, do not set it, so this alert stays quiet
+      # there while enabled deployments with a missing exporter still fire.
       - alert: BackupMetricsMissing
         expr: |
-          absent(soroban_backup_success)
-          or
-          absent(soroban_backup_last_success_timestamp_seconds)
+          (
+            absent(soroban_backup_success)
+            or
+            absent(soroban_backup_last_success_timestamp_seconds)
+          )
+          and on() backup_telemetry_expected == 1
         for: 15m
         labels:
           severity: warning
           team: platform
         annotations:
           summary: "Backup metrics are not being exported"
-          description: "Prometheus has not received soroban_backup_success / soroban_backup_last_success_timestamp_seconds for more than 15 minutes. This indicates the backup metrics pipeline is disconnected (exporter or scrape target missing), not that a backup run failed. BackupJobFailed and BackupStale cannot fire while these metrics are absent."
+          description: "Prometheus has not received soroban_backup_success / soroban_backup_last_success_timestamp_seconds for more than 15 minutes while backup telemetry is expected for this deployment. This indicates the backup metrics pipeline is disconnected (exporter or scrape target missing), not that a backup run failed. BackupJobFailed and BackupStale cannot fire while these metrics are absent."
           runbook_url: "https://docs.example.com/runbooks/missing-metrics"
 
-      # Fires when the backup metrics exist but have stopped being updated,
+      # Fires when the backup metrics exist but the reported last run is old,
       # i.e. the exporter is still scraped but the backup job no longer
-      # reports. Distinct from BackupStale, which compares the reported
-      # last-success timestamp against the expected interval.
+      # reports. Age is measured from soroban_backup_last_run_timestamp_seconds
+      # (emitted by scripts/backup.sh) rather than the scrape timestamp of
+      # soroban_backup_success, which is refreshed on every scrape of an
+      # unchanged textfile. The reporting instance label is preserved.
       - alert: BackupMetricsStale
         expr: |
-          time() - max(timestamp(soroban_backup_success)) > 26 * 3600
+          time() - soroban_backup_last_run_timestamp_seconds > 26 * 3600
         for: 15m
         labels:
           severity: warning
           team: platform
         annotations:
-          summary: "Backup metrics have stopped updating"
-          description: "The soroban_backup_success series has not been updated for more than 26 hours, so the backup job is no longer reporting telemetry. This points at a broken metrics pipeline rather than a failed backup run."
+          summary: "Backup metrics have stopped updating for {{ $labels.instance }}"
+          description: "The last backup run reported by {{ $labels.instance }} (soroban_backup_last_run_timestamp_seconds) is more than 26 hours old, so the backup job is no longer reporting telemetry. This points at a broken metrics pipeline rather than a failed backup run."
           runbook_url: "https://docs.example.com/runbooks/missing-metrics"
+
+      # Fires when backup retention/cleanup fails, independently of upload
+      # success, so a successful upload cannot conceal repeated cleanup
+      # failures. scripts/backup.sh maps skipped cleanup to retention_ok=1,
+      # so skipped cleanup stays quiet.
+      - alert: BackupRetentionFailed
+        expr: |
+          soroban_backup_retention_success == 0
+        for: 5m
+        labels:
+          severity: warning
+          team: backend
+        annotations:
+          summary: "Backup retention cleanup failed for {{ $labels.instance }}"
+          description: "The most recent backup run for {{ $labels.instance }} failed its retention/cleanup phase (soroban_backup_retention_success == 0, written by scripts/backup.sh) for more than 5 minutes, even if the upload succeeded."
+          runbook_url: "https://github.com/example/soroban-backend/blob/main/docs/runbooks/backup-failed.md"
+
+  - name: backup-telemetry-expectation
+    rules:
+      # Explicit per-deployment expectation that backup telemetry should be
+      # present. Only deployments that enable the backup scrape job (i.e. not
+      # local Compose stacks, where it is commented out) should set the
+      # `backup_telemetry_expected` label to "1" on their Prometheus target
+      # metadata / external labels. BackupMetricsMissing is gated on this
+      # series so unconfigured local stacks do not emit missing-backup
+      # warnings.
+      - record: backup_telemetry_expected
+        expr: |
+          max by (deployment) (backup_telemetry_expected_flag{backup_telemetry_expected="1"})
+        labels:
+          backup_telemetry_expected: "1"
 
   - name: stellar-soroban-rpc
     rules:

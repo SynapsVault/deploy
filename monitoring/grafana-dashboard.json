@@ -120,7 +120,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "sum by (route, method) (rate(http_requests_total[5m]))",
+          "expr": "sum by (route, method) (rate(http_requests_total{job=\"backend\"}[5m]))",
           "legendFormat": "{{method}} {{route}}",
           "range": true,
           "refId": "A"
@@ -225,7 +225,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "100 * sum(rate(http_requests_total{status=~\"5..\"}[5m])) / clamp_min(sum(rate(http_requests_total[5m])), 1)",
+          "expr": "100 * (sum(rate(http_requests_total{job=\"backend\",status=~\"5..\"}[5m])) / (sum(rate(http_requests_total{job=\"backend\"}[5m])) > 0)) or (0 * sum(rate(http_requests_total{job=\"backend\"}[5m])))",
           "legendFormat": "5xx error rate",
           "range": true,
           "refId": "A"
@@ -320,7 +320,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(http_request_duration_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"backend\"}[5m])))",
           "legendFormat": "p50",
           "range": true,
           "refId": "A"
@@ -331,7 +331,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.90, sum by (le) (rate(http_request_duration_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.90, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"backend\"}[5m])))",
           "legendFormat": "p90",
           "range": true,
           "refId": "B"
@@ -342,7 +342,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"backend\"}[5m])))",
           "legendFormat": "p95",
           "range": true,
           "refId": "C"
@@ -353,7 +353,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"backend\"}[5m])))",
           "legendFormat": "p99",
           "range": true,
           "refId": "D"
@@ -501,7 +501,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "build_info{job=\"backend\"}",
+          "expr": "synapsvault_build_info{job=\"backend\"}",
           "format": "table",
           "instant": true,
           "legendFormat": "{{environment}} {{instance}}",
@@ -973,7 +973,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "100 * sum(rate(x402_payments_total{status=\"success\"}[5m])) / clamp_min(sum(rate(x402_payments_total[5m])), 1)",
+          "expr": "100 * (sum(rate(x402_payments_total{status=\"success\"}[5m])) / (sum(rate(x402_payments_total[5m])) > 0)) or (0 * sum(rate(x402_payments_total[5m])))",
           "legendFormat": "success rate",
           "range": true,
           "refId": "A"

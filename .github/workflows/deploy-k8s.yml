@@ -38,6 +38,15 @@ jobs:
     runs-on: ubuntu-latest
     # #158: hard ceiling for the whole deployment job.
     timeout-minutes: 30
+    # #358: serialize deploys targeting the same environment. Push, dispatch
+    # and manual runs can overlap and each patches shared resources and reads
+    # digests from live pods. The group is keyed by the target environment so
+    # staging and production never block each other, while every production
+    # trigger shares one group. cancel-in-progress is disabled so a running
+    # deployment is never cancelled mid-migration; a queued run waits instead.
+    concurrency:
+      group: deploy-k8s-${{ github.event.inputs.environment || 'production' }}
+      cancel-in-progress: false
     # Environment-scoped secrets/variables: KUBE_CONFIG plus the expected cluster
     # identity (KUBE_EXPECTED_CONTEXT, KUBE_EXPECTED_SERVER) for that environment.
     environment: ${{ github.event.inputs.environment || 'production' }}
@@ -281,19 +290,60 @@ jobs:
             echo "kustomize_dir=${KUSTOMIZE_DIR}"
           } >> "$GITHUB_OUTPUT"
 
-      # #153: pin the overlay to the exact staging digests before the
+      # #353: pin the overlay to immutable digests before the
       # signature/attestation gates and apply, and fail if the rendered
-      # images differ from the staging manifest.
-      - name: Pin promoted staging image digests
+      # images differ from the expected digests. Promotion uses the staging
+      # manifest digests; ordinary deploys resolve the three verified release
+      # artifacts for the selected revisions.
+      - name: Pin image digests
         timeout-minutes: 10
-        if: ${{ env.PROMOTE_STAGING_RUN_ID != '' }}
+        id: pin
         env:
           KUSTOMIZE_DIR: ${{ steps.target.outputs.kustomize_dir }}
-          BACKEND_IMAGE: ${{ steps.promotion.outputs.backend_image }}
-          BACKEND_MIGRATE_IMAGE: ${{ steps.promotion.outputs.backend_migrate_image }}
-          FRONTEND_IMAGE: ${{ steps.promotion.outputs.frontend_image }}
+          BACKEND_SHA: ${{ steps.revisions.outputs.backend }}
+          FRONTEND_SHA: ${{ steps.revisions.outputs.frontend }}
+          PROMOTED_BACKEND_IMAGE: ${{ steps.promotion.outputs.backend_image }}
+          PROMOTED_BACKEND_MIGRATE_IMAGE: ${{ steps.promotion.outputs.backend_migrate_image }}
+          PROMOTED_FRONTEND_IMAGE: ${{ steps.promotion.outputs.frontend_image }}
         run: |
           set -euo pipefail
+          if [ -n "$PROMOTE_STAGING_RUN_ID" ]; then
+            BACKEND_IMAGE="$PROMOTED_BACKEND_IMAGE"
+            BACKEND_MIGRATE_IMAGE="$PROMOTED_BACKEND_MIGRATE_IMAGE"
+            FRONTEND_IMAGE="$PROMOTED_FRONTEND_IMAGE"
+          else
+            # Resolve the verified release artifacts for the selected revisions.
+            # Each artifact records the digest-pinned image built from that SHA.
+            resolve_digest() {
+              local repo="$1" sha="$2" artifact="$3" image="$4" dir
+              dir=$(mktemp -d)
+              if ! gh run download --repo "$repo" --name "${artifact}-${sha}" --dir "$dir" > /dev/null 2>&1; then
+                echo "::error::No verified release artifact '${artifact}-${sha}' in ${repo}; build and publish it for revision ${sha} before deploying" >&2
+                rm -rf "$dir"
+                return 1
+              fi
+              local digest
+              digest=$(jq -r '.digest // ""' "${dir}/${artifact}.json" 2>/dev/null || true)
+              rm -rf "$dir"
+              if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                echo "::error::Release artifact '${artifact}-${sha}' in ${repo} has no valid digest (got '${digest:-<none>}')" >&2
+                return 1
+              fi
+              printf '%s@%s' "$image" "$digest"
+            }
+            BACKEND_IMAGE=$(resolve_digest SynapsVault/backend "$BACKEND_SHA" backend-image ghcr.io/synapsvault/backend)
+            BACKEND_MIGRATE_IMAGE=$(resolve_digest SynapsVault/backend "$BACKEND_SHA" backend-migrate-image ghcr.io/synapsvault/backend-migrate)
+            FRONTEND_IMAGE=$(resolve_digest SynapsVault/frontend "$FRONTEND_SHA" frontend-image ghcr.io/synapsvault/frontend)
+          fi
+
+          for pair in "backend:${BACKEND_IMAGE}" "backend_migrate:${BACKEND_MIGRATE_IMAGE}" "frontend:${FRONTEND_IMAGE}"; do
+            key="${pair%%:*}"; ref="${pair#*:}"
+            if ! [[ "$ref" =~ @sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::${key} image '${ref}' is not digest-pinned"
+              exit 1
+            fi
+          done
+
           yq -i '.patches += [
             {"target": {"kind": "Deployment", "name": "backend"},
              "patch": "- op: replace\n  path: /spec/template/spec/containers/0/image\n  value: " + strenv(BACKEND_IMAGE)},
@@ -317,7 +367,7 @@ jobs:
             expected="${spec#*:*:*:*:}"
             actual=$(rendered_image "$kind" "$name" "$container")
             if [ "${actual##*@}" != "${expected##*@}" ]; then
-              echo "::error::Rendered ${key} image '${actual}' does not match the staging digest '${expected}'"
+              echo "::error::Rendered ${key} image '${actual}' does not match the expected digest '${expected}'"
               status=1
             else
               echo "${key}: ${actual}"
@@ -379,61 +429,148 @@ jobs:
             exit 1
           fi
           echo "Monitoring CRDs present: servicemonitors.monitoring.coreos.com, prometheusrules.monitoring.coreos.com"
-      - name: Stamp config checksum into backend Deployment
+      - name: Render manifest with backend config checksum
         timeout-minutes: 10
-        # #163: Roll backend pods when backend-config changes so envFrom
+        id: render
+        # #163/#354: Roll backend pods when backend-config changes so envFrom
         # updates take effect without an image change. Computes a SHA-256 of
-        # the rendered ConfigMap data (post-substitution) and injects it as a
-        # pod-template annotation via a strategic-merge patch. Any change to a
-        # runtime config value produces a new hash → new pod template → rollout,
-        # while keeping the selectors (matchLabels) immutable.
+        # the rendered ConfigMap data (post-substitution), stamps it into the
+        # rendered backend Deployment pod template, validates the result and
+        # writes a single manifest that is applied exactly once.
         env:
           KUSTOMIZE_DIR: ${{ steps.target.outputs.kustomize_dir }}
           NAMESPACE: ${{ steps.target.outputs.namespace }}
         run: |
           set -euo pipefail
-          CONFIG_HASH=$(kubectl kustomize "$KUSTOMIZE_DIR" \
-            | yq -N 'select(.kind == "ConfigMap" and .metadata.name == "backend-config") | .data' \
-            | sha256sum | awk '{print $1}')
+          RENDERED=$(kubectl kustomize "$KUSTOMIZE_DIR")
+
+          # #355: require exactly one nonempty backend-config data mapping
+          # before hashing; empty input would otherwise hash to a valid digest.
+          CONFIG_COUNT=$(printf '%s\n' "$RENDERED" \
+            | yq -N 'select(.kind == "ConfigMap" and .metadata.name == "backend-config") | .data | select(type == "!!map" and length > 0)' \
+            | grep -c '^' || true)
+          if [ "$CONFIG_COUNT" -ne 1 ]; then
+            echo "::error::Expected exactly one nonempty backend-config ConfigMap data mapping, found ${CONFIG_COUNT}"
+            exit 1
+          fi
+          CONFIG_DATA=$(printf '%s\n' "$RENDERED" \
+            | yq -N 'select(.kind == "ConfigMap" and .metadata.name == "backend-config") | .data')
+          if [ -z "$(printf '%s' "$CONFIG_DATA" | tr -d '[:space:]')" ]; then
+            echo "::error::backend-config ConfigMap data is empty"
+            exit 1
+          fi
+          CONFIG_HASH=$(printf '%s\n' "$CONFIG_DATA" | sha256sum | awk '{print $1}')
           if ! [[ "$CONFIG_HASH" =~ ^[0-9a-f]{64}$ ]]; then
             echo "::error::Could not compute a valid SHA-256 for backend-config"
             exit 1
           fi
           echo "backend-config checksum: ${CONFIG_HASH}"
-          cat > /tmp/backend-checksum-patch.yaml <<PATCH
-          apiVersion: apps/v1
-          kind: Deployment
-          metadata:
-            name: backend
-            namespace: ${NAMESPACE}
-          spec:
-            template:
-              metadata:
-                annotations:
-                  checksum/backend-config: "${CONFIG_HASH}"
-          PATCH
-          kubectl apply -k "$KUSTOMIZE_DIR" --dry-run=client \
-            --patch /tmp/backend-checksum-patch.yaml > /dev/null
-          echo "CONFIG_HASH=${CONFIG_HASH}" >> "$GITHUB_ENV"
 
-      - name: Apply manifests
-        timeout-minutes: 10
+          MANIFEST=/tmp/deploy-manifest.yaml
+          printf '%s\n' "$RENDERED" \
+            | CONFIG_HASH="$CONFIG_HASH" yq -N '
+                select(.kind == "Deployment" and .metadata.name == "backend")
+                | .spec.template.metadata.annotations["checksum/backend-config"] = strenv(CONFIG_HASH)
+              ' > /dev/null
+          printf '%s\n' "$RENDERED" \
+            | CONFIG_HASH="$CONFIG_HASH" yq '
+                (select(.kind == "Deployment" and .metadata.name == "backend")
+                  | .spec.template.metadata.annotations["checksum/backend-config"]) = strenv(CONFIG_HASH)
+              ' > "$MANIFEST"
+
+          # Validate the exact manifest that will be applied.
+          kubectl apply --dry-run=client -f "$MANIFEST" > /dev/null
+          echo "manifest=${MANIFEST}" >> "$GITHUB_OUTPUT"
+
+      # #356 / #357: apply prerequisites and the migration Job first, wait for
+      # the Job to complete, and only then apply the application Deployments.
+      # Each migration execution gets a unique, release-associated Job name so
+      # an immutable Job template is never reused and completion is tied to the
+      # intended release. An already-running migration Job is detected and
+      # preserved (never deleted) and the deploy fails rather than racing it.
+      - name: Apply prerequisites and run database migration
+        timeout-minutes: 15
+        id: migrate
         env:
           NAMESPACE: ${{ steps.target.outputs.namespace }}
-          CONFIG_HASH: ${{ env.CONFIG_HASH }}
+          KUSTOMIZE_DIR: ${{ steps.target.outputs.kustomize_dir }}
+          MIGRATION_JOB_TIMEOUT_SECONDS: '600'
         run: |
           set -euo pipefail
-          KUSTOMIZE_DIR="${{ steps.target.outputs.kustomize_dir }}"
-          # Apply the base manifests first.
-          kubectl apply -k "$KUSTOMIZE_DIR"
-          # Patch the config checksum annotation so a ConfigMap change alone
-          # triggers a rollout even when the image tag is unchanged.
-          if [ -n "${CONFIG_HASH:-}" ]; then
-            kubectl patch deployment backend \
-              -n "$NAMESPACE" \
-              --type=merge \
-              -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"checksum/backend-config\":\"${CONFIG_HASH}\"}}}}}"
+          MIGRATION_JOB="backend-migrate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          # Detect an already-running migration Job and preserve it. Do not
+          # delete or reuse it; fail so the operator can decide.
+          ACTIVE=$(kubectl -n "$NAMESPACE" get jobs -o json \
+            | jq -r '[.items[]
+                | select(.metadata.name | startswith("backend-migrate"))
+                | select((.status.active // 0) > 0)
+                | .metadata.name] | .[]')
+          if [ -n "$ACTIVE" ]; then
+            echo "::error::A migration Job is already running in ${NAMESPACE}: ${ACTIVE}. Refusing to start a concurrent migration; it was left untouched."
+            exit 1
           fi
+
+          # Render the overlay and apply only the prerequisites (Namespace,
+          # ConfigMaps, Secrets, ServiceAccounts, RBAC, Services, etc.) plus the
+          # migration Job. Deployments are applied after the migration succeeds.
+          RENDERED=$(kubectl kustomize "$KUSTOMIZE_DIR")
+
+          # Apply every non-Deployment, non-Job resource first.
+          printf '%s\n' "$RENDERED" \
+            | yq -N 'select(.kind != "Deployment" and .kind != "Job")' \
+            | kubectl apply -n "$NAMESPACE" -f -
+
+          # Apply the migration Job under a unique, release-associated name.
+          printf '%s\n' "$RENDERED" \
+            | yq -N 'select(.kind == "Job" and .metadata.name == "backend-migrate")' \
+            | yq -N '.metadata.name = strenv(MIGRATION_JOB)' \
+            | kubectl apply -n "$NAMESPACE" -f -
+
+          echo "MIGRATION_JOB=${MIGRATION_JOB}" >> "$GITHUB_ENV"
+
+          # Wait for the Job to complete with an explicit deadline. Fail on a
+          # failed Job or a timeout; only success advances the rollout.
+          DEADLINE=$(( $(date +%s) + MIGRATION_JOB_TIMEOUT_SECONDS ))
+          while true; do
+            STATUS=$(kubectl -n "$NAMESPACE" get job "$MIGRATION_JOB" -o json 2>/dev/null || echo '{}')
+            SUCCEEDED=$(jq -r '.status.succeeded // 0' <<< "$STATUS")
+            FAILED=$(jq -r '.status.failed // 0' <<< "$STATUS")
+            if [ "$SUCCEEDED" -ge 1 ]; then
+              echo "Migration Job ${MIGRATION_JOB} succeeded."
+              break
+            fi
+            if [ "$FAILED" -ge 1 ]; then
+              echo "::error::Migration Job ${MIGRATION_JOB} failed (failed=${FAILED})."
+              kubectl -n "$NAMESPACE" logs "job/${MIGRATION_JOB}" --tail=200 || true
+              exit 1
+            fi
+            if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+              echo "::error::Migration Job ${MIGRATION_JOB} did not complete within ${MIGRATION_JOB_TIMEOUT_SECONDS}s."
+              kubectl -n "$NAMESPACE" describe job "$MIGRATION_JOB" || true
+              exit 1
+            fi
+            sleep 5
+          done
+
+          # Verify completion is associated with the intended release image.
+          EXPECTED_MIGRATE_IMAGE=$(printf '%s\n' "$RENDERED" \
+            | yq -N 'select(.kind == "Job" and .metadata.name == "backend-migrate") | .spec.template.spec.containers[] | select(.name == "migrate") | .image')
+          ACTUAL_MIGRATE_IMAGE=$(kubectl -n "$NAMESPACE" get job "$MIGRATION_JOB" \
+            -o jsonpath='{.spec.template.spec.containers[?(@.name=="migrate")].image}')
+          if [ "${ACTUAL_MIGRATE_IMAGE##*@}" != "${EXPECTED_MIGRATE_IMAGE##*@}" ]; then
+            echo "::error::Migration Job ${MIGRATION_JOB} ran image '${ACTUAL_MIGRATE_IMAGE}', expected '${EXPECTED_MIGRATE_IMAGE}'"
+            exit 1
+          fi
+          echo "Migration Job ${MIGRATION_JOB} verified against release image ${ACTUAL_MIGRATE_IMAGE}"
+
+      - name: Apply application Deployments
+        timeout-minutes: 10
+        env:
+          MANIFEST: ${{ steps.render.outputs.manifest }}
+        run: |
+          set -euo pipefail
+          kubectl apply -f "$MANIFEST"
 
       - name: Wait for rollouts
         timeout-minutes: 10
@@ -456,17 +593,32 @@ jobs:
           set -euo pipefail
 
           # Digest of the image the live (not terminating) pods of a deployment run.
+          # #359: normalize collected imageIDs, reject empty or malformed values,
+          # and require exactly one unique complete promotable image reference.
           image_digest() {
-            local app="$1" container="$2" ids
-            ids=$(kubectl -n "$NAMESPACE" get pods -l "app=${app}" -o json \
+            local app="$1" container="$2" raw ids count
+            raw=$(kubectl -n "$NAMESPACE" get pods -l "app=${app}" -o json \
               | jq -r --arg c "$container" '[.items[]
                   | select(.metadata.deletionTimestamp == null)
                   | .status.containerStatuses[]?
                   | select(.name == $c)
                   | .imageID
-                  | sub("^[a-z-]+://"; "")] | unique | .[]')
-            if [ "$(printf '%s\n' "$ids" | grep -c 'sha256:[0-9a-f]\{64\}')" -ne 1 ]; then
-              echo "::error::Expected exactly one image digest for ${app}, got: ${ids:-<none>}" >&2
+                  | sub("^[a-z-]+://"; "")] | .[]')
+            if [ -z "$raw" ]; then
+              echo "::error::No imageID found for ${app} (container ${container})" >&2
+              return 1
+            fi
+            # Reject any value that is not a complete digest-pinned reference.
+            local bad
+            bad=$(printf '%s\n' "$raw" | grep -vE '^[^[:space:]]+@sha256:[0-9a-f]{64}$' || true)
+            if [ -n "$bad" ]; then
+              echo "::error::Unexpected imageID format for ${app}: ${bad}" >&2
+              return 1
+            fi
+            ids=$(printf '%s\n' "$raw" | sort -u)
+            count=$(printf '%s\n' "$ids" | grep -c .)
+            if [ "$count" -ne 1 ]; then
+              echo "::error::Expected exactly one unique image digest for ${app}, got ${count}: ${ids}" >&2
               return 1
             fi
             printf '%s' "$ids"
@@ -476,8 +628,7 @@ jobs:
           FRONTEND_IMAGE=$(image_digest frontend frontend)
           # The migration Job's pods are short-lived, so record the digest-pinned
           # image applied for it (the signature gate rejects unpinned images).
-          BACKEND_MIGRATE_IMAGE=$(kubectl kustomize "$KUSTOMIZE_DIR" \
-            | yq -N 'select(.kind == "Job" and .metadata.name == "backend-migrate") | .spec.template.spec.containers[] | select(.name == "migrate") | .image')
+          BACKEND_MIGRATE_IMAGE=$(yq -N 'select(.kind == "Job" and .metadata.name == "backend-migrate") | .spec.template.spec.containers[] | select(.name == "migrate") | .image' "${{ steps.render.outputs.manifest }}")
           if ! [[ "$BACKEND_MIGRATE_IMAGE" =~ @sha256:[0-9a-f]{64}$ ]]; then
             echo "::error::Expected a digest-pinned backend-migrate image, got: ${BACKEND_MIGRATE_IMAGE:-<none>}"
             exit 1
@@ -575,33 +726,52 @@ jobs:
           echo "kube-dns ClusterIP: ${KUBE_DNS_IP:-<none>}"
           echo "NodeLocal DNS IP:   ${NODELOCAL_IP:-<none>}"
 
+      # #364: an explicitly selected layout must be verifiable. In automatic
+      # mode (dns_layout=both) an absent layout is skipped, but the checks that
+      # ran and their results are reported.
       - name: Verify DNS (kube-dns layout)
         timeout-minutes: 10
         if: ${{ github.event.inputs.dns_layout != 'nodelocaldns' }}
+        env:
+          DNS_LAYOUT: ${{ github.event.inputs.dns_layout || 'both' }}
         run: |
+          set -euo pipefail
           KUBE_DNS_IP="${{ steps.dns.outputs.kube_dns_ip }}"
           if [ -z "$KUBE_DNS_IP" ]; then
-            echo "kube-dns ClusterIP not found; skipping"
+            if [ "$DNS_LAYOUT" = "kube-dns" ]; then
+              echo "::error::kube-dns layout was explicitly requested but no kube-dns ClusterIP was discovered"
+              exit 1
+            fi
+            echo "kube-dns ClusterIP not found; skipping (automatic mode: kube-dns check did not run)"
             exit 0
           fi
           kubectl run dns-check-kubedns --rm -i --restart=Never \
             --image=busybox:1.36 --timeout=120s \
             --overrides='{"spec":{"dnsConfig":{"nameservers":["'"$KUBE_DNS_IP"'"]}}}' \
             -- nslookup kubernetes.default.svc.cluster.local
+          echo "kube-dns check ran against ${KUBE_DNS_IP}: passed"
 
       - name: Verify DNS (NodeLocal DNS layout)
         timeout-minutes: 10
         if: ${{ github.event.inputs.dns_layout != 'kube-dns' }}
+        env:
+          DNS_LAYOUT: ${{ github.event.inputs.dns_layout || 'both' }}
         run: |
+          set -euo pipefail
           NODELOCAL_IP="${{ steps.dns.outputs.nodelocal_ip }}"
           if [ -z "$NODELOCAL_IP" ]; then
-            echo "NodeLocal DNS address not found; skipping"
+            if [ "$DNS_LAYOUT" = "nodelocaldns" ]; then
+              echo "::error::nodelocaldns layout was explicitly requested but no NodeLocal DNS address was discovered"
+              exit 1
+            fi
+            echo "NodeLocal DNS address not found; skipping (automatic mode: nodelocaldns check did not run)"
             exit 0
           fi
           kubectl run dns-check-nodelocal --rm -i --restart=Never \
             --image=busybox:1.36 --timeout=120s \
             --overrides='{"spec":{"dnsConfig":{"nameservers":["'"$NODELOCAL_IP"'"]}}}' \
             -- nslookup kubernetes.default.svc.cluster.local
+          echo "nodelocaldns check ran against ${NODELOCAL_IP}: passed"
 
       # #160: publish a human-readable deployment summary to the Actions job
       # summary so reviewers can see environment, sources, digests and a run
@@ -638,13 +808,20 @@ jobs:
             printf '| frontend | %s |\n' "${FRONTEND_IMAGE}"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # #159: always collect diagnostics on failure, sanitized before upload.
+      # #159: collect diagnostics on failure, sanitized before upload.
+      # #365: only from a validated target; never fall back to production.
       - name: Collect failure diagnostics
         if: failure()
         timeout-minutes: 10
         env:
-          NAMESPACE: ${{ steps.target.outputs.namespace || 'synapsvault-production' }}
-        run: bash scripts/collect-diagnostics.sh "$NAMESPACE"
+          NAMESPACE: ${{ steps.target.outputs.namespace }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NAMESPACE:-}" ]; then
+            echo "::warning::Skipping diagnostics: target validation did not complete, so no validated namespace is available"
+            exit 0
+          fi
+          bash scripts/collect-diagnostics.sh "$NAMESPACE"
 
       - name: Upload failure diagnostics
         timeout-minutes: 5
