@@ -418,3 +418,6 @@ For SCF questions: Stellar Dev Discord → #scf-general
 
 <!-- handsoff-issue-308 -->
 - #308: Syntax-check the mjs helpers in the Node CI job
+
+<!-- handsoff-issue-310 -->
+- #310: Make the backup round-trip job restore its own output
