@@ -8,3 +8,10 @@ backend:
 frontend:
   repo: SynapsVault/frontend
   ref: main
+
+# Monitoring tool versions used by CI config checks (promtool / amtool).
+# Keep these aligned with the Prometheus and Alertmanager image tags in
+# docker-compose.yml so CI validates configs with the same runtime versions.
+monitoring:
+  prometheus: 3.16.0
+  alertmanager: 0.35.1

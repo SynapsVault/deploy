@@ -18,6 +18,10 @@
 # is optional and gated behind the `monitoring` profile. Start it with:
 #
 #   docker compose --profile monitoring up --build
+#
+# CI config checks (promtool / amtool) must use the same Prometheus and
+# Alertmanager versions as the images below. Keep these tags in sync with
+# .github/workflows/ci.yml.
 
 services:
   postgres:
@@ -219,6 +223,3 @@ services:
       # above keep dashboard history and logs within that budget.
       - grafana_data:/var/lib/grafana
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
-      - 
-
-/* … truncated 866 chars — edit only what you need near the top … */
