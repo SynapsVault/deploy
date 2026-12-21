@@ -27,6 +27,13 @@
 # is optional and gated behind the `monitoring` profile. Start it with:
 #
 #   docker compose --profile monitoring up --build
+#
+# Monitoring disk usage: the named volumes below are ordinary Docker volumes
+# with no enforced quota. The "budgets" mentioned in comments are sizing
+# targets, not hard caps. What actually limits disk usage is the retention
+# configuration passed to each service (Prometheus retention time/size,
+# Alertmanager data retention, Grafana retention). See docs/MONITORING.md for
+# the full breakdown of sizing targets vs. enforced retention.
 
 services:
   postgres:
@@ -158,14 +165,15 @@ services:
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./monitoring/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro
-      # Disk budget: prometheus_data is capped at ~5 GiB. Retention below is
-      # sized so the TSDB stays under that budget at the default scrape
-      # intervals; raise both together if you need a longer history.
+      # Sizing target: prometheus_data is an ordinary named volume with no
+      # enforced quota; ~5 GiB is the expected steady-state size. The enforced
+      # limit is the retention flags below (time and size). See
+      # docs/MONITORING.md.
       - prometheus_data:/prometheus
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.path=/prometheus"
-      # Retention policy: keep at most 15 days of samples and never let the
+      # Enforced retention: keep at most 15 days of samples and never let the
       # TSDB grow past 4 GiB (whichever limit is hit first). Override via
       # PROMETHEUS_RETENTION_TIME / PROMETHEUS_RETENTION_SIZE.
       - "--storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-15d}"
@@ -193,13 +201,14 @@ services:
       - monitoring
     volumes:
       - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
-      # Disk budget: alertmanager_data is capped at ~1 GiB; the retention
-      # window below keeps the notification log well within that.
+      # Sizing target: alertmanager_data is an ordinary named volume with no
+      # enforced quota; ~1 GiB is the expected steady-state size. The enforced
+      # limit is the retention flag below. See docs/MONITORING.md.
       - alertmanager_data:/alertmanager
     command:
       - "--config.file=/etc/alertmanager/alertmanager.yml"
       - "--storage.path=/alertmanager"
-      # Retention policy: drop notification-log entries older than 120h (5d).
+      # Enforced retention: drop notification-log entries older than 120h (5d).
       # Override via ALERTMANAGER_DATA_RETENTION.
       - "--data.retention=${ALERTMANAGER_DATA_RETENTION:-120h}"
     ports:
@@ -216,12 +225,6 @@ services:
 
   grafana:
     image: grafana/grafana:13.4.0
-    container_name: app_grafana
-    restart: unless-stopped
-    profiles:
-      - monitoring
-    environment:
-      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
-      GF_USERS_ALLOW_SIGN_UP: "false"
-      # Retention policy: keep only the 
+    c
+
+/* … truncated 310 chars — edit only what you need near the top … */
