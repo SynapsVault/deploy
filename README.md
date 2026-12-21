@@ -468,6 +468,14 @@ For SCF questions: Stellar Dev Discord → #scf-general
 
 ## Handsoff notes
 
+<!-- handsoff-issue-308 -->
+- #308: Syntax-check the mjs helpers in the Node CI job
+
+<!-- handsoff-issue-310 -->
+- #310: Make the backup round-trip job restore its own output
+
+<!-- handsoff-issue-311 -->
+- #311: Check the expected exit status of the Compose env fixture
 <!-- handsoff-issue-324 -->
 - #324: Require the frontend health probe to return the expected body
 
