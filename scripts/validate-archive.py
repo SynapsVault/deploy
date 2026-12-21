@@ -34,6 +34,20 @@ REQUIRED_STRING_FIELDS = (
 
 REQUIRED_COMPONENTS = ('database', 'contracts')
 
+# Component combinations that support a full restore. A backup is only
+# restorable as a full backup when every component in this tuple is present
+# and carries a valid checksum. Partial exports (for example when
+# BACKUP_SKIP_DB=1 or BACKUP_SKIP_CONTRACTS=1 is used) are not full backups and
+# must be marked as partial so automatic full-restore selection skips them.
+FULL_RESTORE_COMPONENTS = REQUIRED_COMPONENTS
+
+# Manifest field identifying the backup kind. Full backups may omit it for
+# backward compatibility; partial exports must set it to 'partial'.
+BACKUP_KIND_FIELD = 'backupKind'
+BACKUP_KIND_FULL = 'full'
+BACKUP_KIND_PARTIAL = 'partial'
+SUPPORTED_BACKUP_KINDS = (BACKUP_KIND_FULL, BACKUP_KIND_PARTIAL)
+
 # Top-level entries a restore bundle may contain. Anything else is rejected so
 # unexplained executables or unrelated files cannot ride along with a restore.
 ALLOWED_TOP_LEVEL = frozenset({
@@ -277,18 +291,131 @@ def validate_manifest(manifest):
     elif not isinstance(artifacts, list):
         raise ValueError('manifest artifacts must be a list')
 
+    kind = manifest.get(BACKUP_KIND_FIELD, BACKUP_KIND_FULL)
+    if not isinstance(kind, str) or kind not in SUPPORTED_BACKUP_KINDS:
+        raise ValueError(
+            f'manifest {BACKUP_KIND_FIELD} must be one of: '
+            + ', '.join(SUPPORTED_BACKUP_KINDS)
+        )
+
     components = _require(manifest, 'componentChecksums')
     if not isinstance(components, dict):
         raise ValueError('manifest componentChecksums must be an object')
-    if set(components) != set(REQUIRED_COMPONENTS):
-        raise ValueError("unexpected or missing component checksum keys")
-    for component in REQUIRED_COMPONENTS:
-        if component not in components:
+    unknown = sorted(set(components) - set(REQUIRED_COMPONENTS))
+    if unknown:
+        raise ValueError(
+            'unexpected component checksum keys: ' + ', '.join(unknown)
+        )
+    if kind == BACKUP_KIND_FULL:
+        missing = [c for c in FULL_RESTORE_COMPONENTS if c not in components]
+        if missing:
             raise ValueError(
-                f'manifest componentChecksums missing required component: {component}'
+                'full backup manifest componentChecksums missing required '
+                'component(s): ' + ', '.join(missing)
             )
-        _validate_checksum(components[component], f'componentChecksums.{component}')
+    else:
+        if not components:
+            raise ValueError(
+                'partial backup manifest must list at least one component checksum'
+            )
+    for component, value in components.items():
+        _validate_checksum(value, f'componentChecksums.{component}')
 
+    return manifest
+
+
+def is_full_backup(manifest):
+    """Return True when a validated manifest describes a full backup.
+
+    Partial exports are explicitly identified and must never be selected for
+    an automatic full restore.
+    """
+    return manifest.get(BACKUP_KIND_FIELD, BACKUP_KIND_FULL) == BACKUP_KIND_FULL
+
+
+def _sha256_fileobj(fileobj):
+    import hashlib
+    digest = hashlib.sha256()
+    while True:
+        chunk = fileobj.read(1024 * 1024)
+        if not chunk:
+            break
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _archive_component_digests(archive):
+    """Compute SHA-256 digests for each component present in the archive.
+
+    Returns a dict mapping component name to hex digest. The database
+    component is hashed from 'database.sql.gz'; the contracts component is
+    hashed from the concatenated contents of every member under 'contracts/'
+    (or from 'contracts.tar.gz' when that is used instead).
+    """
+    digests = {}
+    contracts_digest = None
+    with tarfile.open(archive, 'r:gz') as bundle:
+        for member in bundle:
+            if not member.isfile():
+                continue
+            name = normalize_member_name(member.name)
+            if name == 'database.sql.gz':
+                handle = bundle.extractfile(member)
+                if handle is None:
+                    raise ValueError('unable to read database.sql.gz from archive')
+                digests['database'] = _sha256_fileobj(handle)
+            elif name == 'contracts.tar.gz':
+                handle = bundle.extractfile(member)
+                if handle is None:
+                    raise ValueError('unable to read contracts.tar.gz from archive')
+                digests['contracts'] = _sha256_fileobj(handle)
+            elif name.startswith('contracts/'):
+                if contracts_digest is None:
+                    import hashlib
+                    contracts_digest = hashlib.sha256()
+                handle = bundle.extractfile(member)
+                if handle is None:
+                    raise ValueError(f'unable to read {member.name} from archive')
+                contracts_digest.update(name.encode('utf-8'))
+                contracts_digest.update(b'\0')
+                while True:
+                    chunk = handle.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    contracts_digest.update(chunk)
+    if contracts_digest is not None and 'contracts' not in digests:
+        digests['contracts'] = contracts_digest.hexdigest()
+    return digests
+
+
+def validate_manifest_against_archive(manifest, archive):
+    """Validate a manifest against the archive it describes.
+
+    Ensures the manifest's declared components match the archive contents and
+    that every included component's checksum matches the archive bytes.
+    """
+    validate_manifest(manifest)
+    digests = _archive_component_digests(archive)
+    declared = manifest['componentChecksums']
+    missing_in_archive = sorted(set(declared) - set(digests))
+    if missing_in_archive:
+        raise ValueError(
+            'manifest declares component(s) absent from archive: '
+            + ', '.join(missing_in_archive)
+        )
+    undeclared = sorted(set(digests) - set(declared))
+    if undeclared:
+        raise ValueError(
+            'archive contains component(s) not declared in manifest: '
+            + ', '.join(undeclared)
+        )
+    for component, expected in declared.items():
+        actual = digests[component]
+        if actual != expected:
+            raise ValueError(
+                f'checksum mismatch for component {component}: '
+                f'expected {expected}, got {actual}'
+            )
     return manifest
 
 
@@ -393,6 +520,7 @@ if __name__ == '__main__':
         )
         validate(archive, max_members, max_uncompressed_bytes)
         if manifest is not None:
-            validate_manifest_file(manifest)
+            manifest_data = validate_manifest_file(manifest)
+            validate_manifest_against_archive(manifest_data, archive)
     except (OSError, ValueError, tarfile.TarError) as error:
         sys.exit(str(error))

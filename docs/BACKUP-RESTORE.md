@@ -155,10 +155,31 @@ Each run writes two objects under `s3://<bucket>/backups/`:
   - `archiveSha256` — SHA-256 of the encrypted archive.
   - `components` — per-component SHA-256 checksums recorded before encryption: `database.sql.gz`, `tables.txt` and each file under `contracts/`.
   - `postgres` — `serverVersion` (from `SHOW server_version`) and `pgDumpVersion` (from `pg_dump --version`).
+  - `backupType` — `full` or `partial` (see "Full vs. partial backups" below).
+
+### Full vs. partial backups
+
+`backup.sh` accepts `BACKUP_SKIP_DB=1` and `BACKUP_SKIP_CONTRACTS=1` to omit a component. Only one combination supports a full restore:
+
+| `BACKUP_SKIP_DB` | `BACKUP_SKIP_CONTRACTS` | Result | Restorable as a full backup? |
+| --- | --- | --- | --- |
+| unset / `0` | unset / `0` | Full backup: `database.sql.gz`, `tables.txt` and `contracts/` | **Yes** — the only combination accepted by `restore.sh` |
+| `1` | unset / `0` | Partial export: contract snapshots only, no database dump | No |
+| unset / `0` | `1` | Partial export: database dump only, no contract snapshots | No |
+| `1` | `1` | Nothing to back up | No — rejected before any dump, upload or success record |
+
+Rules:
+
+- **Unsupported combinations are rejected up front.** `backup.sh` validates the skip flags before taking any dump, uploading anything or recording `upload_status=success`. A run that would produce a partial or empty backup fails with a clear error and a non-zero exit code, and no archive or manifest is written to object storage.
+- **Partial exports are identified explicitly.** If a partial export is produced (for example by an operator running the script with a skip flag in a non-production context), its manifest records `backupType: "partial"` and lists only the components actually included. A full backup records `backupType: "full"`.
+- **Partial exports are never selected automatically.** When `--backup` is omitted, `restore.sh` selects the newest backup whose manifest has `backupType: "full"` (or, for legacy manifests without the field, the newest manifest that contains every required component with a valid checksum). Partial backups are skipped during automatic selection. Passing a partial backup explicitly with `--backup` is rejected with a clear error before any download or restore work begins.
+- **Manifests are validated against the archive.** Before restoring, `restore.sh` checks that the manifest's `components` map matches the archive contents exactly: every component listed in the manifest must be present in the archive, every included component must have a valid 64-character SHA-256 digest, and no component may be present in the archive without a matching manifest entry. A missing digest, an empty digest, a component missing from the archive, or an unexpected component aborts the restore (exit code 2) before anything is applied. Checksum verification is preserved for every included component: each file is hashed after decryption and compared with its manifest digest, and any mismatch aborts the restore (exit code 3).
+- **Existing valid full backups still pass.** Manifests written before `backupType` existed are treated as full backups when they contain `database.sql.gz`, `tables.txt`, `contracts/` and valid digests for each; they continue to restore unchanged.
+=======
 
 ### Archive component allowlist
 
-`restore.sh` validates the archive's top-level contents against an allowlist before restoring anything. The archive must contain exactly these **required** top-level components:
+`restore.sh` validates the archive's top-level contents against an allowlist before restoring anything. For a full restore (the only mode `restore.sh` accepts), the archive must contain exactly these **required** top-level components:
 
 | Component | Kind | Purpose |
 | --- | --- | --- |
@@ -166,6 +187,8 @@ Each run writes two objects under `s3://<bucket>/backups/`:
 | `tables.txt` | required file | Table list used for verification |
 | `contracts/` | required directory | Soroban contract state snapshots (may be empty when no contracts are configured) |
 | `manifest.json` | required file | Manifest copy embedded in the archive (must match the downloaded manifest) |
+
+A partial export (missing `database.sql.gz` or `contracts/`) fails this check and is rejected before extraction; see "Full vs. partial backups" above.
 
 The following **optional metadata** files are also allowed at the top level:
 
@@ -511,7 +534,7 @@ If the target is unreachable or the role lacks a required permission, the script
    ```bash
    aws s3 ls s3://<backup-bucket>/backups/ | grep manifest | tail -n 5
    ```
-   Pick the newest backup that precedes the incident. If you omit `--backup`, `restore.sh` uses the newest one.
+   Pick the newest backup that precedes the incident. If you omit `--backup`, `restore.sh` uses the newest **full** backup (manifests marked `backupType: "full"`, or legacy manifests containing all required components with valid checksums); partial exports are never selected automatically. Passing a partial backup explicitly with `--backup` is rejected before any download or restore work begins.
 
 2. **Plan the restore (no database writes).**
    ```bash
@@ -664,6 +687,7 @@ Locally, upload it manually if needed: `aws s3 cp restore-audit-*.json s3://<buc
 - Restores are verified automatically **weekly** against staging by the `verify-restore` job, which also uploads the sanitized audit report (section 7.8) as an artifact.
 - `backup.sh --dry-run` prints the planned components (database dump, contract snapshots), the destination bucket/prefix and the retention actions that would run, then exits. It performs **no** dump, upload or delete, and never prints credentials, keys or connection strings (they are redacted). Use it to validate configuration changes safely.
 - `restore.sh --plan` is exercised in the verification workflow to confirm a backup's metadata and archive safety without touching a database.
+- Fixture-based tests cover a full backup, each skip flag separately (`BACKUP_SKIP_DB=1`, `BACKUP_SKIP_CONTRACTS=1`), both flags together, and a tampered included component. They assert that unsupported combinations are rejected before upload, that partial exports are marked `backupType: "partial"` and excluded from automatic selection, that manifest/archive mismatches and checksum mismatches are rejected, and that existing valid full backups still pass. The tests use temporary files and stubbed storage, so no live database or cloud credentials are required.
 - The verification workflow also covers a successful upload followed by a failed retention cleanup, asserting `upload_status=success` and `retention_status=failed` are reported separately.
 - The verification workflow asserts that a disconnected metrics pipeline raises `BackupMetricsMissing` while a backup that reports failure raises `BackupJobFailed`, so the two conditions are distinguishable (see section 2, "Backup telemetry: missing metrics vs. failed backup").
 - Full restore drills are performed **quarterly** in the staging environment.

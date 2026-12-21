@@ -49,14 +49,14 @@ async function fund(publicKey) {
   const url = `${FRIENDBOT}?addr=${encodeURIComponent(publicKey)}`;
 
   let res;
+  let body;
   try {
     res = await fetch(url);
+    body = await readBody(res);
   } catch (err) {
     console.error(`❌ Failed ${short(publicKey)}  ${err.message}`);
     return false;
   }
-
-  const body = await readBody(res);
 
   if (res.ok) {
     console.log(`✅ Funded ${short(publicKey)}  tx: ${body.id ?? body.hash}`);
