@@ -468,6 +468,11 @@ For SCF questions: Stellar Dev Discord → #scf-general
 
 ## Handsoff notes
 
+<!-- handsoff-issue-312 -->
+- #312: Render the development Compose override in CI
+
+<!-- handsoff-issue-314 -->
+- #314: Validate the local frontend during Compose smoke runs by default
 <!-- handsoff-issue-308 -->
 - #308: Syntax-check the mjs helpers in the Node CI job
 
