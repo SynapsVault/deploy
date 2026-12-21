@@ -84,6 +84,48 @@
     "values": "0+60x10"
   },
   {
+    "series": "up{job=\"blackbox-http\"}",
+    "values": "0+60x10"
+  },
+  {
+    "series": "up{job=\"blackbox-http\",instance=\"blackbox-exporter:9115\"}",
+    "values": "1+60x10"
+  },
+  {
+    "series": "probe_success{job=\"blackbox-http\",instance=\"blackbox-exporter:9115\",target=\"https://frontend.example.com\"}",
+    "values": "0+60x10"
+  },
+  {
+    "series": "probe_success{job=\"blackbox-http\",instance=\"blackbox-exporter:9115\",target=\"https://frontend-healthy.example.com\"}",
+    "values": "1+60x10"
+  },
+  {
+    "series": "up{job=\"database\"}",
+    "values": "0+60x10"
+  },
+  {
+    "series": "kube_pod_container_status_restarts_total{namespace=\"staging\",pod=\"synapsvault-api-0\",container=\"api\"}",
+    "values": "0+60x10"
+  },
+  {
+    "series": "kube_pod_container_status_restarts_total{namespace=\"kube-system\",pod=\"coredns-0\",container=\"coredns\"}",
+    "values": "0+60x10"
+  },
+  {
+    "series": "probe_duration_seconds{job=\"blackbox-http\",instance=\"blackbox-exporter:9115\",target=\"https://frontend-slow-response.example.com\"}",
+    "values": "5+60x10"
+  },
+  {
+    "series": "probe_http_duration_seconds{job=\"blackbox-http\",instance=\"blackbox-exporter:9115\",target=\"https://frontend-slow-response.example.com\",phase=\"connect\"}",
+    "values": "0.01+60x10"
+  },
+  {
+    "series": "probe_duration_seconds{job=\"blackbox-http\",instance=\"blackbox-exporter:9115\",target=\"https://frontend-healthy.example.com\"}",
+    "values": "0.1+60x10"
+  },
+  {
+    "series": "probe_http_duration_seconds{job=\"blackbox-http\",instance=\"blackbox-exporter:9115\",target=\"https://frontend-healthy.example.com\",phase=\"connect\"}",
+    "values": "0.01+60x10"
     "series": "http_request_duration_seconds_bucket{job=\"other-service\",le=\"1\"}",
     "values": "0+600x10"
   },

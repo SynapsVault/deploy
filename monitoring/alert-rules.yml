@@ -25,6 +25,21 @@ groups:
 
   - name: frontend-availability
     rules:
+      # Fires when Prometheus cannot scrape the blackbox exporter itself. In
+      # that case probe_success disappears, so FrontendDown (which requires
+      # probe_success == 0) cannot fire. This alert distinguishes a broken
+      # exporter scrape from a failing frontend probe.
+      - alert: BlackboxExporterDown
+        expr: up{job="blackbox-http"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          team: frontend
+        annotations:
+          summary: "Blackbox exporter {{ $labels.instance }} is down"
+          description: "Prometheus has been unable to scrape the blackbox exporter target {{ $labels.instance }} (job {{ $labels.job }}) for more than 2 minutes. probe_success is unavailable, so FrontendDown cannot fire; this indicates the exporter scrape is failing rather than the frontend probe failing."
+          runbook_url: "https://docs.example.com/runbooks/frontend-down"
+
       - alert: FrontendDown
         expr: probe_success{job="blackbox-http"} == 0
         for: 2m
@@ -37,14 +52,14 @@ groups:
           runbook_url: "https://docs.example.com/runbooks/frontend-down"
 
       - alert: FrontendSlowResponse
-        expr: probe_http_duration_seconds{job="blackbox-http", phase="connect"} > 2
+        expr: probe_duration_seconds{job="blackbox-http"} > 2
         for: 10m
         labels:
           severity: warning
           team: frontend
         annotations:
           summary: "Frontend public URL {{ $labels.instance }} is slow"
-          description: "The blackbox HTTP probe connect phase against {{ $labels.instance }} has exceeded 2s for more than 10 minutes."
+          description: "The total blackbox HTTP probe duration against {{ $labels.instance }} has exceeded 2s for more than 10 minutes."
           runbook_url: "https://docs.example.com/runbooks/frontend-down"
 
   - name: certificate-expiry
@@ -77,7 +92,7 @@ groups:
     rules:
       - alert: PodCrashLooping
         expr: |
-          increase(kube_pod_container_status_restarts_total[15m]) > 3
+          increase(kube_pod_container_status_restarts_total{namespace=~"synapsvault|staging|production"}[15m]) > 3
         for: 5m
         labels:
           severity: critical
@@ -89,7 +104,7 @@ groups:
 
       - alert: PodRestartingFrequently
         expr: |
-          increase(kube_pod_container_status_restarts_total[1h]) > 5
+          increase(kube_pod_container_status_restarts_total{namespace=~"synapsvault|staging|production"}[1h]) > 5
         for: 10m
         labels:
           severity: warning
@@ -233,6 +248,17 @@ groups:
         annotations:
           summary: "Database exporter {{ $labels.instance }} is down"
           description: "The postgres-exporter target {{ $labels.instance }} has been unreachable for more than 1 minute, so database health cannot be observed."
+          runbook_url: "https://github.com/example/soroban-backend/blob/main/docs/runbooks/database-down.md"
+
+      - alert: DatabaseTargetMissing
+        expr: absent(up{job="database"})
+        for: 5m
+        labels:
+          severity: critical
+          team: backend
+        annotations:
+          summary: "No database targets are being scraped"
+          description: "Prometheus has not scraped any database targets for more than 5 minutes. The database exporter may be removed from service discovery, so database health cannot be observed."
           runbook_url: "https://github.com/example/soroban-backend/blob/main/docs/runbooks/database-down.md"
 
       - alert: PostgresDatabaseSizeHigh

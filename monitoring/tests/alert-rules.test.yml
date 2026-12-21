@@ -344,3 +344,194 @@ tests:
       - eval_time: 10m
         alertname: SyntheticDrillAlert
         exp_alerts: []
+
+  # --- #332: distinguish a failed blackbox scrape from a failed frontend probe ---
+
+  # Exporter down: the blackbox exporter itself cannot be scraped, so up == 0
+  # and probe_success disappears. BlackboxExporterDown must fire and
+  # FrontendDown must not (it cannot evaluate without probe_success).
+  - interval: 1m
+    input_series:
+      - series: 'up{job="blackbox-http",instance="blackbox-exporter:9115"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: BlackboxExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: platform
+              job: blackbox-http
+              instance: blackbox-exporter:9115
+            exp_annotations:
+              summary: Blackbox exporter blackbox-exporter:9115 is down
+              description: Prometheus cannot scrape the blackbox exporter blackbox-exporter:9115 (job blackbox-http) for more than 1 minute. Frontend probe results are unavailable, so FrontendDown cannot be evaluated.
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/blackbox-exporter-down.md
+      - eval_time: 10m
+        alertname: FrontendDown
+        exp_alerts: []
+
+  # Target down: the exporter is healthy (up == 1) but the probed frontend
+  # returns probe_success == 0. FrontendDown must fire and
+  # BlackboxExporterDown must not.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="blackbox-http",instance="blackbox-exporter:9115"}'
+        values: '1x10'
+      - series: 'probe_success{job="blackbox-http",instance="blackbox-exporter:9115",target="https://frontend.example.com"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FrontendDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: frontend
+              job: blackbox-http
+              instance: blackbox-exporter:9115
+              target: https://frontend.example.com
+            exp_annotations:
+              summary: Frontend probe https://frontend.example.com is failing
+              description: The blackbox probe for https://frontend.example.com has returned probe_success == 0 for more than 1 minute.
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/frontend-down.md
+      - eval_time: 10m
+        alertname: BlackboxExporterDown
+        exp_alerts: []
+
+  # Healthy probes: exporter up and probe_success == 1, so neither fires.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="blackbox-http",instance="blackbox-exporter:9115"}'
+        values: '1x10'
+      - series: 'probe_success{job="blackbox-http",instance="blackbox-exporter:9115",target="https://frontend.example.com"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: BlackboxExporterDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: FrontendDown
+        exp_alerts: []
+
+  # --- #333: detect a missing database scrape target ---
+
+  # Missing series: no up{job="database"} at all, so DatabaseTargetMissing
+  # must fire while DatabaseExporterDown (up == 0) must not.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="backend",instance="backend:8080"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: DatabaseTargetMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: platform
+            exp_annotations:
+              summary: Database scrape target is missing
+              description: Prometheus has no up{job="database"} series for more than 5 minutes. The database scrape target has disappeared from service discovery, so DatabaseExporterDown cannot evaluate.
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/missing-metrics
+      - eval_time: 10m
+        alertname: DatabaseExporterDown
+        exp_alerts: []
+
+  # Exporter returning up == 0: the series exists and reports failure, so
+  # DatabaseExporterDown fires and DatabaseTargetMissing must not.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="database",instance="postgres-exporter:9187"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: DatabaseExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: platform
+              job: database
+              instance: postgres-exporter:9187
+            exp_annotations:
+              summary: Database exporter postgres-exporter:9187 is down
+              description: Prometheus cannot scrape the database exporter postgres-exporter:9187 (job database) for more than 1 minute.
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/database-exporter-down.md
+      - eval_time: 10m
+        alertname: DatabaseTargetMissing
+        exp_alerts: []
+
+  # --- #334: limit pod restart notifications to SynapsVault workloads ---
+
+  # Identical restart counts in a supported application namespace (staging)
+  # and a system namespace (kube-system). Only the application namespace may
+  # fire PodCrashLooping / PodRestartingFrequently.
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{namespace="staging",pod="api-0",container="api"}'
+        values: '0+1x20'
+      - series: 'kube_pod_container_status_restarts_total{namespace="kube-system",pod="coredns-0",container="coredns"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PodCrashLooping
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: backend
+              namespace: staging
+              pod: api-0
+              container: api
+            exp_annotations:
+              summary: Pod api-0 in namespace staging is crash looping
+              description: Container api in pod staging/api-0 has restarted more than 5 times in the last 15 minutes.
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/pod-crash-looping.md
+      - eval_time: 20m
+        alertname: PodRestartingFrequently
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: backend
+              namespace: staging
+              pod: api-0
+              container: api
+            exp_annotations:
+              summary: Pod api-0 in namespace staging is restarting frequently
+              description: Container api in pod staging/api-0 has restarted more than 3 times in the last 1 hour.
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/pod-restarting-frequently.md
+
+  # --- #335: measure total frontend probe latency in FrontendSlowResponse ---
+
+  # Slow response with fast connection setup: total probe duration is high
+  # while the connect phase is low, so FrontendSlowResponse must fire.
+  - interval: 1m
+    input_series:
+      - series: 'probe_duration_seconds{job="blackbox-http",instance="blackbox-exporter:9115",target="https://frontend.example.com"}'
+        values: '3x10'
+      - series: 'probe_http_duration_seconds{job="blackbox-http",instance="blackbox-exporter:9115",target="https://frontend.example.com",phase="connect"}'
+        values: '0.01x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FrontendSlowResponse
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: frontend
+              job: blackbox-http
+              instance: blackbox-exporter:9115
+              target: https://frontend.example.com
+            exp_annotations:
+              summary: Frontend probe https://frontend.example.com is slow
+              description: The end-to-end blackbox probe for https://frontend.example.com has taken more than 2 seconds for more than 5 minutes (probe_duration_seconds).
+              runbook_url: https://github.com/example/soroban-backend/blob/main/docs/runbooks/frontend-slow-response.md
+
+  # Healthy response: total probe duration is low, so FrontendSlowResponse
+  # must not fire.
+  - interval: 1m
+    input_series:
+      - series: 'probe_duration_seconds{job="blackbox-http",instance="blackbox-exporter:9115",target="https://frontend.example.com"}'
+        values: '0.2x10'
+      - series: 'probe_http_duration_seconds{job="blackbox-http",instance="blackbox-exporter:9115",target="https://frontend.example.com",phase="connect"}'
+        values: '0.01x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FrontendSlowResponse
+        exp_alerts: []
