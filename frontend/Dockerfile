@@ -132,7 +132,23 @@ RUN printf '%s\n' \
     '  testnet|mainnet|futurenet) ;;' \
     '  *) fail "APP_NETWORK must be one of: testnet, mainnet, futurenet" ;;' \
     'esac' \
-    'jq -n --arg apiUrl "$APP_API_URL" --arg network "$APP_NETWORK" --arg sentryDsn "${APP_SENTRY_DSN:-}" "{apiUrl: \$apiUrl, network: \$network, sentryDsn: \$sentryDsn}" | sed "1s/^/window.__APP_CONFIG__ = /; \$s/\$/;/" > /tmp/config.js' \
+    'tmp_config=$(mktemp /tmp/config.js.XXXXXX) || fail "unable to create temporary config file"' \
+    'trap '\''rm -f "$tmp_config"'\'' EXIT' \
+    'if ! jq -n --arg apiUrl "$APP_API_URL" --arg network "$APP_NETWORK" --arg sentryDsn "${APP_SENTRY_DSN:-}" "{apiUrl: \$apiUrl, network: \$network, sentryDsn: \$sentryDsn}" > "$tmp_config"; then' \
+    '  fail "failed to serialize runtime configuration"' \
+    'fi' \
+    'if [ ! -s "$tmp_config" ]; then' \
+    '  fail "runtime configuration serialization produced empty output"' \
+    'fi' \
+    'if ! sed "1s/^/window.__APP_CONFIG__ = /; \$s/\$/;/" "$tmp_config" > "$tmp_config.js"; then' \
+    '  fail "failed to format runtime configuration"' \
+    'fi' \
+    'if [ ! -s "$tmp_config.js" ]; then' \
+    '  fail "runtime configuration formatting produced empty output"' \
+    'fi' \
+    'mv "$tmp_config.js" /tmp/config.js || fail "failed to publish runtime configuration"' \
+    'trap - EXIT' \
+    'rm -f "$tmp_config"' \
     > /docker-entrypoint.d/40-generate-config.sh \
     && chmod +x /docker-entrypoint.d/40-generate-config.sh
 
