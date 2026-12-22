@@ -495,3 +495,6 @@ For SCF questions: Stellar Dev Discord → #scf-general
 
 <!-- handsoff-issue-321 -->
 - #321: Record the checked-out commit in OCI revision metadata
+
+<!-- handsoff-issue-322 -->
+- #322: Report the correct image size units and budget in CI
