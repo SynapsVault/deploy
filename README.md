@@ -498,3 +498,6 @@ For SCF questions: Stellar Dev Discord → #scf-general
 
 <!-- handsoff-issue-322 -->
 - #322: Report the correct image size units and budget in CI
+
+<!-- handsoff-issue-323 -->
+- #323: Skip SARIF publication when the image scan produced no file
