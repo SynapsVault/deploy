@@ -492,3 +492,6 @@ For SCF questions: Stellar Dev Discord → #scf-general
 
 <!-- handsoff-issue-320 -->
 - #320: Use a timestamp for the OCI image creation label
+
+<!-- handsoff-issue-321 -->
+- #321: Record the checked-out commit in OCI revision metadata
