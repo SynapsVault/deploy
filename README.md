@@ -489,3 +489,6 @@ For SCF questions: Stellar Dev Discord → #scf-general
 
 <!-- handsoff-issue-326 -->
 - #326: Exercise the actual frontend configuration generator in escaping tests
+
+<!-- handsoff-issue-320 -->
+- #320: Use a timestamp for the OCI image creation label
