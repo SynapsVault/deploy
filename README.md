@@ -505,3 +505,15 @@ For SCF questions: Stellar Dev Discord → #scf-general
 
 <!-- handsoff-issue-326 -->
 - #326: Exercise the actual frontend configuration generator in escaping tests
+
+<!-- handsoff-issue-320 -->
+- #320: Use a timestamp for the OCI image creation label
+
+<!-- handsoff-issue-321 -->
+- #321: Record the checked-out commit in OCI revision metadata
+
+<!-- handsoff-issue-322 -->
+- #322: Report the correct image size units and budget in CI
+
+<!-- handsoff-issue-323 -->
+- #323: Skip SARIF publication when the image scan produced no file
