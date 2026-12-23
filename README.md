@@ -197,6 +197,22 @@ them before `backend` starts. To re-run them manually:
 docker compose run --rm migrate
 ```
 
+### Running two stacks side by side
+
+Containers, networks and volumes are named after the Compose project
+(`<project>-backend-1`, `<project>_postgres_data`, ...), so stacks with
+different project names can run together as long as their host ports differ:
+
+```bash
+COMPOSE_PROJECT_NAME=second POSTGRES_PORT=15432 BACKEND_PORT=13000 \
+  FRONTEND_PORT=18080 VITE_API_URL=http://localhost:13000 \
+  docker compose up -d --build
+```
+
+Set the monitoring ports too when using `--profile monitoring`. Address
+containers by service (`docker compose -p second exec postgres ...`) rather
+than by container name. `docker compose -p second down` stops only that stack.
+
 ### Verifying the local TLS setup
 
 After a fresh `bash scripts/local-tls-up.sh`:
